@@ -1,9 +1,17 @@
-# Place at: .github/workflows/arm64.yml in YOUR FORK of Kryoto-Dev/kryoto-desktop.
-# Run from the Actions tab ("Run workflow"). Output: a Linux arm64 build of Kryoto Desktop.
-# UNTESTED: the first run will likely fail somewhere (sibling repo paths, a wasm step,
-# a missing system package). Paste the red error lines back and we fix them one by one.
-# Version: v0.0.1 (bump on every edit)
-name: Linux arm64 build v0.0.1
+# Linux arm64 build of Kryoto Desktop, for a fork. Run from the Actions tab
+# ("Run workflow"). Output: kryoto-desktop-linux-arm64.tar.gz (one program, no installer).
+#
+# Checked against Kryoto Desktop 0.4.2 (upstream Kryoto-Dev/kryoto-desktop):
+# - Cargo path dependencies still expect kryoto-messaging and kryoto-padmap
+#   next to this repo.
+# - bundle.createUpdaterArtifacts is on in tauri.conf.json. A build without
+#   Kryoto's signing key fails there, so the build step turns it off with a
+#   config override (same as scripts/build.mjs --local).
+# - Linux packages follow upstream .github/workflows/release.yml, plus the
+#   adaption to Ubuntu 24.04 (the arm runner) where the appindicator package
+#   is libayatana-appindicator3-dev.
+# Version: v0.0.2 (bump on every edit)
+name: Linux arm64 build v0.0.2
 
 on:
   workflow_dispatch:
@@ -12,12 +20,12 @@ jobs:
   build:
     # GitHub's free arm64 runner (free for public repos, which a fork of this one is).
     runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
     defaults:
       run:
         working-directory: kryoto-desktop
     steps:
-      # The README wants the three repos side by side.
-      # Compare these directory names with the README and adjust if they differ.
+      # README: the two sibling repos sit next to this one.
       - uses: actions/checkout@v4
         with:
           path: kryoto-desktop
@@ -30,13 +38,15 @@ jobs:
           repository: Kryoto-Dev/kryoto-padmap
           path: kryoto-padmap
 
-      - name: System packages (standard Tauri 2 Linux dependencies)
+      - name: System packages (Tauri 2 Linux dependencies, as in release.yml)
         working-directory: .
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential pkg-config perl make curl wget file \
-            libwebkit2gtk-4.1-dev libxdo-dev libssl-dev \
-            libayatana-appindicator3-dev librsvg2-dev patchelf
+            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+            librsvg2-dev patchelf libxdo-dev libssl-dev libudev-dev \
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
+            gstreamer1.0-pulseaudio gstreamer1.0-libav
 
       - uses: pnpm/action-setup@v4
         with:
@@ -56,18 +66,22 @@ jobs:
       - name: Install JS deps
         run: pnpm install --frozen-lockfile
 
-      # --no-bundle: build only the program. Skips AppImage/.deb packaging and the
-      # updater signing, which would need Kryoto's private signing key.
+      # --no-bundle: build only the program. Skips AppImage/.deb packaging and
+      # the updater signing, which would need Kryoto's private signing key.
+      # The config override stops tauri from trying to sign updater artifacts.
       - name: Build (no installer)
-        run: pnpm exec tauri build --no-bundle
+        run: |
+          mkdir -p .tmp
+          echo '{"bundle":{"createUpdaterArtifacts":false}}' > .tmp/arm64.conf.json
+          pnpm exec tauri build --no-bundle --config .tmp/arm64.conf.json
 
       - name: Collect the program
         run: |
           mkdir -p out
-          find src-tauri/target/release -maxdepth 1 -type f -perm -u+x \
-            ! -name '*.so' ! -name '*.d' -exec cp {} out/ \;
+          cp src-tauri/target/release/kryoto-desktop out/
+          chmod +x out/kryoto-desktop
           ls -la out
-          file out/* | head
+          file out/kryoto-desktop
           tar czf kryoto-desktop-linux-arm64.tar.gz -C out .
 
       - uses: actions/upload-artifact@v4
