@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -39,6 +41,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -83,13 +87,17 @@ fun App() {
         }
     }
 
+    // Kryoto's dark tokens from src/styles.css (oklch 0.15/0.19/0.22/0.28 grey scale).
     val colors = darkColorScheme(
-        primary = Color(0xFF7FD1FF),
-        onPrimary = Color(0xFF06243A),
-        background = Color(0xFF0E1116),
-        surface = Color(0xFF161B22),
-        onSurface = Color(0xFFE6EDF3),
-        onBackground = Color(0xFFE6EDF3),
+        primary = Color(0xFFF5F5F5),
+        onPrimary = Color(0xFF0B0B0B),
+        background = Color(0xFF0B0B0B),
+        surface = Color(0xFF141414),
+        onSurface = Color(0xFFF2F2F2),
+        onBackground = Color(0xFFF2F2F2),
+        surfaceVariant = Color(0xFF1F1F1F),
+        onSurfaceVariant = Color(0xFF8C8C8C),
+        outline = Color(0xFF292929),
     )
 
     MaterialTheme(colorScheme = colors) {
@@ -110,6 +118,37 @@ fun App() {
                     controllerOn = controllerOn,
                     onDevice = { deviceId = it; prefs.deviceId = it },
                     onInput = { inputMode = it; prefs.inputMode = it },
+                )
+            }
+        }
+    }
+}
+
+/** Kryoto brand: the logo and the uppercase, wide-spaced mono name. */
+@Composable
+fun KryoBrand(subtitle: String? = null) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Image(
+            painter = painterResource(R.drawable.kryo_logo),
+            contentDescription = "Kryoto logo",
+            modifier = Modifier.size(34.dp),
+        )
+        Spacer(Modifier.width(10.dp))
+        Column {
+            Text(
+                "KRYODECK",
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.Bold,
+                fontSize = 20.sp,
+                letterSpacing = 3.sp,
+            )
+            if (subtitle != null) {
+                Text(
+                    subtitle,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.sp,
+                    letterSpacing = 1.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }
@@ -143,8 +182,8 @@ fun SetupFlow(onDone: (DeviceProfile, InputMode) -> Unit) {
     Column(Modifier.fillMaxSize().padding(20.dp).verticalScroll(rememberScrollState())) {
         when (step) {
             0 -> {
-                Text("Kryodeck", fontSize = 30.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(8.dp))
+                KryoBrand()
+                Spacer(Modifier.height(16.dp))
                 Text("What are you running on?", fontSize = 20.sp)
                 Spacer(Modifier.height(16.dp))
                 Text("We think you are on: ${detected.name}", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
@@ -212,9 +251,7 @@ fun MainScreen(
 
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("Kryodeck", fontSize = 24.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.width(12.dp))
-            Text(device.name, color = MaterialTheme.colorScheme.primary)
+            KryoBrand(subtitle = device.name.uppercase())
         }
         HorizontalDivider()
 
@@ -337,6 +374,16 @@ fun SettingsScreen(
         Text(
             "A profile says \"Tested on ...\" only after Kryodeck ran on that device and worked. " +
                 "Otherwise it says \"Not tested yet\" and uses safe defaults.",
+        )
+        Spacer(Modifier.height(20.dp))
+        HorizontalDivider()
+        Spacer(Modifier.height(12.dp))
+        Text("Kryodeck 0.1 beta", fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+        Text(
+            "Based on Kryoto Desktop 0.4.2",
+            fontFamily = FontFamily.Monospace,
+            fontSize = 12.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }
