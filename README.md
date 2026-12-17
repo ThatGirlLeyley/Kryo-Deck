@@ -41,6 +41,8 @@ Debug builds run as `to.kryo.desktop.dev`, beside an installed copy, without sha
 Kryodeck is a plain Android app for phones and handhelds. It needs no root. It
 uses safe, public Android features only.
 
+**Want to help test and give feedback?** Join the Discord: <https://discord.gg/feu4bt4Jnz>
+
 What it does now (v0.1, skeleton):
 
 - **First-run setup:** detects your device (AYN Thor, generic ARM phone, or
