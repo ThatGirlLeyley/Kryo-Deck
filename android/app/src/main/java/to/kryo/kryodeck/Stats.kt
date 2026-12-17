@@ -2,7 +2,7 @@ package to.kryo.kryodeck
 
 import android.app.ActivityManager
 import android.content.Context
-import android.content.Intent
+import android.content.IntentFilter
 import android.hardware.display.DisplayManager
 import android.os.BatteryManager
 import android.os.Build
@@ -35,7 +35,7 @@ object Stats {
         val pct = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
         rows += Row("Battery", if (pct in 0..100) "$pct%" else "unknown")
 
-        val battery = ctx.registerReceiver(null, Intent(Intent.ACTION_BATTERY_CHANGED))
+        val battery = ctx.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         val temp = battery?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE) ?: Int.MIN_VALUE
         if (temp != Int.MIN_VALUE) rows += Row("Battery temp", "%.1f °C".format(temp / 10.0))
 
