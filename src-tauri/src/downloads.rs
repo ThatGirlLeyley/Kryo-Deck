@@ -103,6 +103,13 @@ pub struct Download {
     pub meta: CatalogMeta,
     /// The byte ranges being fetched in parallel, and how far each has got.
     pub segments: Vec<Segment>,
+    /// dl.kryo.to's resume pass for this link (`name=value`), kept with the
+    /// download. It lets a range be fetched from another network than the
+    /// one the link was made on (a phone's 5G reconnecting, wifi to hotspot);
+    /// held only in memory, it was lost on Pause or a restart and the resume
+    /// was refused as "made for another network" (KB-0337).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resume_pass: Option<String>,
     /// The archive's expected SHA-256, when kryo.to lists one.
     pub sha256: Option<String>,
     /// The archive matched it.
@@ -170,6 +177,41 @@ pub struct Download {
     /// ranged path has `checkpoint` for the same). None: an older row, which
     /// goes by the length as before.
     pub synced: Option<u64>,
+    /// The archive is the player's own file, installed from where it is
+    /// (from_file.rs): never moved, deleted or unpacked in place, and Retry
+    /// checks it again instead of downloading anything.
+    pub from_file: bool,
+    /// That file's SHA-256 once read, so another game picked for it is
+    /// matched without reading it a second time.
+    pub file_sha: Option<String>,
+    /// That file's length and when it was written, as it was read
+    /// (`file_stamp`). A file that differs is read anew; None, an older
+    /// row, is read anew too.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file_stamp: Option<(u64, u64)>,
+    /// That file passed 7-Zip's own test of the archive.
+    pub tested: bool,
+    /// The player chose to install it although it matches no file kryo.to
+    /// lists: it goes in marked "not verified against Kryoto's copy".
+    pub not_verified: bool,
+    /// The sources this row already failed at: a mirror handed on from by
+    /// the player's download order (`hand_on`), or our own copy a mirror
+    /// took over from (`take_over_from_mirror`). Never gone back to, so a
+    /// row cannot go round them for ever. A Retry clears it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tried_sources: Vec<String>,
+}
+
+/// The archive this row may delete: one the app downloaded. A player's own
+/// file (`from_file`) is theirs and stays where it is.
+pub(crate) fn own_archive(d: &Download) -> Option<String> {
+    (!d.from_file && !d.archive_path.is_empty()).then(|| d.archive_path.clone())
+}
+
+/// `own_archive`, unless another row holds the same file (two rows saved
+/// before each claimed a path of its own): deleting it would take theirs.
+pub(crate) fn unshared_archive<R: Runtime>(app: &AppHandle<R>, d: &Download) -> Option<String> {
+    own_archive(d).filter(|p| !held_elsewhere(app, &d.id, p))
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -354,7 +396,7 @@ fn backoff(n: u32) -> u64 {
 /// waiting on it. Servers without HTTP/2 keep HTTP/1.1, with each connection
 /// kept for the next range.
 fn client_builder() -> reqwest::ClientBuilder {
-    reqwest::Client::builder()
+    crate::net::builder()
         .user_agent(concat!("KryotoDesktop/", env!("CARGO_PKG_VERSION")))
         .tcp_nodelay(true)
         .tcp_keepalive(std::time::Duration::from_secs(30))
@@ -372,13 +414,32 @@ fn client_builder() -> reqwest::ClientBuilder {
 /// `jar`, so a range retried from another network after a drop is not
 /// refused. Built again for new connections (a crawl, a dropped line): over
 /// HTTP/2 every range shares one, which the old client would hand out again.
+///
+/// With dl.kryo.to's name encrypted where that works, as Edge and the Store do
+/// on a network that cuts downloads by the site's name (net.rs `kryoto_tls`,
+/// KB-0347).
 fn own_client<R: Runtime>(app: &AppHandle<R>, id: &str, jar: &Arc<reqwest::cookie::Jar>) -> Option<reqwest::Client> {
-    let family = edit(app, id, |_| {}).and_then(|d| d.family.map(family_addr).or_else(|| link_family(&d.url)));
-    let mut builder = client_builder().cookie_provider(jar.clone());
+    let download = edit(app, id, |_| {})?;
+    let family = download.family.map(family_addr).or_else(|| link_family(&download.url));
+    let mut builder = crate::net::kryoto_tls(&download.url, client_builder()).cookie_provider(jar.clone());
     if let Some(local) = family {
         builder = builder.local_address(local);
     }
     builder.build().ok()
+}
+
+/// Keep dl.kryo.to's resume pass with the download (`Download::resume_pass`),
+/// so a Pause, a restart or a new client does not lose it.
+fn keep_resume_pass<R: Runtime>(app: &AppHandle<R>, id: &str, jar: &reqwest::cookie::Jar) {
+    use reqwest::cookie::CookieStore;
+    let Some(url) = edit(app, id, |_| {}).and_then(|d| url::Url::parse(&d.url).ok()) else { return };
+    let Some(header) = jar.cookies(&url) else { return };
+    let Some(pass) = header.to_str().ok().and_then(|h| h.split(';').map(str::trim).find(|c| c.starts_with("kr_resume=")).map(str::to_string)) else { return };
+    if edit(app, id, |_| {}).is_some_and(|d| d.resume_pass.as_deref() == Some(pass.as_str())) {
+        return;
+    }
+    edit(app, id, |d| d.resume_pass = Some(pass));
+    persist(app);
 }
 
 /// Wait for `work`, or for the download to be paused or cancelled, whichever is
@@ -430,7 +491,8 @@ impl SpeedMeter {
 async fn send(request: reqwest::RequestBuilder) -> Result<reqwest::Response, Transfer> {
     match tokio::time::timeout(ANSWER_TIMEOUT, request.send()).await {
         Ok(Ok(res)) => Ok(res),
-        Ok(Err(e)) => Err(Transfer::Retry(e.to_string())),
+        // Why, without the link: the address says nothing and fills the row.
+        Ok(Err(e)) => Err(Transfer::Retry(crate::logging::why(&e.without_url()))),
         Err(_) => Err(Transfer::Retry("the server took too long to answer".into())),
     }
 }
@@ -552,7 +614,8 @@ pub(crate) fn persist_checked<R: Runtime>(app: &AppHandle<R>) -> Result<(), Stri
     let list = app.state::<Downloads>().list.lock().map_err(|_| "download list lock poisoned")?.clone();
     let tmp = file.with_extension("json.tmp");
     let mut output = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
-    output.write_all(&serde_json::to_vec_pretty(&list).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    // Compact: only this file reads it back, and it is written on every change.
+    output.write_all(&serde_json::to_vec(&list).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     output.sync_all().map_err(|e| e.to_string())?;
     drop(output);
     std::fs::rename(tmp, file).map_err(|e| e.to_string())
@@ -600,6 +663,17 @@ pub fn taskbar_state(list: &[Download]) -> (u8, u64) {
 fn overall_progress(d: &Download) -> f64 {
     let part = d.extract_total.filter(|t| *t > 0).map(|t| (d.extracted as f64 / t as f64).min(1.0)).unwrap_or(0.0);
     match d.status {
+        // The player's own file (from_file.rs): nothing to fetch, so checking
+        // it is the first part of the bar and unpacking the rest.
+        Status::Verifying if d.from_file => 0.4 * part,
+        Status::Extracting if d.from_file => {
+            if d.extract_total.is_some() {
+                0.4 + 0.6 * part
+            } else {
+                0.7
+            }
+        }
+        _ if d.from_file => 0.0,
         Status::Verifying => 0.85 + 0.05 * part,
         Status::Extracting => {
             if d.extract_total.is_some() {
@@ -641,6 +715,18 @@ fn edit<R: Runtime>(app: &AppHandle<R>, id: &str, f: impl FnOnce(&mut Download))
     let item = list.iter_mut().find(|d| d.id == id)?;
     f(item);
     Some(item.clone())
+}
+
+/// The games a row in Downloads says Kryoto installed (and where): how an
+/// uninstall tells an install from before 0.3.0, which wrote no record of its
+/// files, from a game the player added by hand.
+pub fn installed_rows<R: Runtime>(app: &AppHandle<R>) -> Vec<(String, String)> {
+    let state = app.state::<Downloads>();
+    let Ok(list) = state.list.lock() else { return Vec::new() };
+    list.iter()
+        .filter(|d| d.status == Status::Installed)
+        .filter_map(|d| Some((d.game_id.clone()?, d.install_dir.clone().unwrap_or_default())))
+        .collect()
 }
 
 /// The download as it stands (for the add-on installer).
@@ -704,15 +790,30 @@ fn set_status<R: Runtime>(app: &AppHandle<R>, id: &str, status: Status, error: O
         if matches!(status, Status::Installed | Status::Failed | Status::Canceled) {
             d.finished_at = Some(now());
         }
+        forget_ranges(d);
     });
     persist(app);
     emit(app, true);
+}
+
+/// A row that is done with its archive (installed, or cancelled and its
+/// archive deleted) has no use for its ranges. They were about 10 KB a row,
+/// saved with every change and sent to the window with every update, so the
+/// list grew heavier with the history. A failed row keeps them to resume.
+/// A cancel only counts once it has been tidied up (`settle_stopped`, nothing
+/// received): Cancel says so on the row at once, and a run that then fails
+/// instead leaves an archive that only its ranges can resume.
+fn forget_ranges(d: &mut Download) {
+    if d.status == Status::Installed || (d.status == Status::Canceled && d.received == 0) {
+        d.segments.clear();
+    }
 }
 
 /// Load what was left from last time. Anything that was moving is paused -
 /// the player resumes it, rather than the client silently using the network.
 pub fn init<R: Runtime>(app: &AppHandle<R>) {
     let Some(file) = state_file(app) else { return };
+    let _ = WHOLE_FILE.set(file.with_file_name("unpack-whole.json"));
     let mut list: Vec<Download> = std::fs::read_to_string(file)
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
@@ -727,6 +828,8 @@ pub fn init<R: Runtime>(app: &AppHandle<R>) {
             d.speed = 0;
         }
         d.notice = None;
+        // Rows finished before their ranges were dropped (`forget_ranges`).
+        forget_ranges(d);
         // The ranges are only ever saved once their bytes are on the disk;
         // `received` is the live count and can be ahead of them after a crash.
         if !d.segments.is_empty() {
@@ -886,7 +989,16 @@ fn base64url(text: &str) -> Option<Vec<u8>> {
 }
 
 /// Queue a download the Store handed over. `slug` is the game page it came from.
+///
+/// Never on the window's thread. It reads the library and writes the queue to
+/// disk and waits for the write to land, behind any save a running download is
+/// making: with games downloading and unpacking on the same drive that wait is
+/// seconds, and on the window's thread the whole app stood still for it, so
+/// "Where should it go?" came up later and later the busier the drive got
+/// (KB-0330). One at a time, so two presses keep their order.
 pub fn enqueue<R: Runtime>(app: &AppHandle<R>, url: String, slug: Option<String>, title: Option<String>) {
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     if let Err(e) = enqueue_item(app, url, slug, title, None, None, None) {
         let _ = app.emit("notify", Notice::new("Could not queue download", &e, None).sound("error"));
     }
@@ -946,6 +1058,14 @@ fn enqueue_item<R: Runtime>(
     release: Option<String>,
     remote_id: Option<String>,
 ) -> Result<(), String> {
+    let started = Instant::now();
+    // A version kryo.to no longer allows (required.rs) starts nothing new.
+    crate::required::refuse()?;
+    // A Download pressed for the game means kryo.to has it (again): its
+    // "gone" mark goes, so its row asks about it (catalog_gone.rs).
+    if let Some(slug) = slug.as_deref() {
+        crate::catalog_gone::set(app, slug, false);
+    }
     let state = app.state::<Downloads>();
     if let Some(id) = &remote_id {
         if state.list.lock().map_err(|_| "download list lock poisoned")?.iter().any(|d| &d.id == id) {
@@ -1059,11 +1179,24 @@ fn enqueue_item<R: Runtime>(
         ..Default::default()
     };
     state.list.lock().map_err(|_| "download list lock poisoned")?.insert(0, item);
-    if let Err(e) = persist_checked(app) {
+    // Shown first, saved second: the row (and the folder question) must not
+    // wait for a busy disk.
+    emit(app, true);
+    // How long the row took to show, beside how many rows there are: the
+    // folder question was said to come slower as the history grew (plan 05).
+    let rows = state.list.lock().map(|l| l.len()).unwrap_or(0);
+    crate::logging::info("download", &format!("queued {id} in {} ms ({rows} rows, ask_folder {ask_folder})", started.elapsed().as_millis()));
+    // The whole list written and flushed to the disk: the likeliest slow step.
+    let saving = Instant::now();
+    let saved = persist_checked(app);
+    if saving.elapsed() > SLOW_SAVE {
+        crate::logging::warn("download", &format!("saving the queue for {id} took {} ms ({rows} rows)", saving.elapsed().as_millis()));
+    }
+    if let Err(e) = saved {
         if let Ok(mut list) = state.list.lock() { list.retain(|d| d.id != id); }
+        emit(app, true);
         return Err(format!("Could not save the download queue: {e}"));
     }
-    emit(app, true);
     let _ = app.emit("download-started", id.clone());
     if !ask_folder {
         start(app.clone(), id);
@@ -1071,10 +1204,15 @@ fn enqueue_item<R: Runtime>(
     Ok(())
 }
 
+/// Saving the queue for longer than this is said in the log (plan 05).
+const SLOW_SAVE: std::time::Duration = std::time::Duration::from_millis(100);
+
 /// Queue the games of a collection, in order, into `library_dir` (none is the
 /// default folder). Each takes its place like any download and gets its link
 /// at its turn. One already on its way is left as it is. How many were queued.
 pub fn enqueue_collection<R: Runtime>(app: &AppHandle<R>, games: &[crate::collections::Game], library_dir: Option<String>) -> Result<usize, String> {
+    // A version kryo.to no longer allows (required.rs) starts nothing new.
+    crate::required::refuse()?;
     let state = app.state::<Downloads>();
     let mut added: Vec<String> = Vec::new();
     {
@@ -1232,8 +1370,12 @@ pub fn asks_for_folder(settings: &crate::settings::Settings, installed: bool) ->
 /// The answer to "where should it go?": `folder` is one of the library
 /// folders. `always_default` stops the question for good (Settings > Storage
 /// can turn it back on). Then the download takes its place in the queue.
-#[tauri::command]
+// `async`: off the window's thread, as it saves the settings and the queue.
+#[tauri::command(async)]
 pub fn download_pick_folder(app: AppHandle, id: String, folder: String, always_default: bool) -> Result<(), String> {
+    // The answer starts the download: not on a version kryo.to no longer
+    // allows (required.rs). The question stays for after the update.
+    crate::required::refuse()?;
     let mut settings = crate::settings::load(&app);
     let folders = crate::settings::all_folders(&settings);
     let folder = folders.iter().find(|f| crate::settings::same_path(f, &folder)).cloned().ok_or("That is not one of your library folders.")?;
@@ -1249,8 +1391,12 @@ pub fn download_pick_folder(app: AppHandle, id: String, folder: String, always_d
     .ok_or("That download is gone.")?;
     persist(&app);
     emit(&app, true);
-    if edit(&app, &id, |_| {}).is_some_and(|d| d.status == Status::Queued) {
-        start(app.clone(), id);
+    match edit(&app, &id, |_| {}).map(|d| d.status) {
+        Some(Status::Queued) => start(app.clone(), id),
+        // "Choose another folder" under a download that stopped for room
+        // (src/downloads/DownloadsPage.tsx): it carries on in the new one.
+        Some(Status::Failed | Status::Paused) => requeue(&app, &id)?,
+        _ => {}
     }
     Ok(())
 }
@@ -1287,7 +1433,11 @@ fn installed_build_in<'a>(games: &'a [LibraryGame], d: &Download) -> Option<&'a 
     let version = d.release.as_deref().or(d.meta.version.as_deref())?;
     // A file whose hash is known and is not the one installed is another
     // upload of that build (replaced on kryo.to): an update, not the same one.
+    // A game from the player's own file matched nothing kryo.to lists, so
+    // whatever its name said, kryo.to's file is never the one installed: its
+    // Update was thrown away here as "already installed".
     let same_file = |g: &LibraryGame| match (g.build_sha.as_deref(), d.sha256.as_deref()) {
+        _ if g.unverified => false,
         (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
         _ => true,
     };
@@ -1352,8 +1502,9 @@ fn start<R: Runtime>(app: AppHandle<R>, id: String) {
                 let e = explain_os_error(e);
                 // A full disk is the player's to fix and the message says how:
                 // in this PC's log, not in the reports to kryo.to, where it was
-                // a third of everything sent. So is a game still running.
-                if e.starts_with("Not enough space") || e.ends_with(KEPT_FOR_RETRY) {
+                // a third of everything sent. So is a game still running, and
+                // so is a row waiting for a sign-in, which carries on by itself.
+                if e.starts_with("Not enough space") || e.ends_with(KEPT_FOR_RETRY) || waits_for_sign_in(&e) {
                     crate::logging::warn("download", &format!("{id}: {e}"));
                 } else {
                     crate::logging::error("download", &format!("{id}: {e}"));
@@ -1608,6 +1759,22 @@ pub(crate) async fn find_slug(client: &reqwest::Client, endpoint: &str, name: &s
         .map(str::to_ascii_lowercase)
 }
 
+/// `GET <base>/api/games/<slug><rest>` for a download row's game, through the
+/// app's memory of games taken off kryo.to (catalog_gone.rs): a game that
+/// answered 404 or 410 in the last day is not asked again, and a new such
+/// answer is remembered. `None` for a removed game or an unreachable site.
+async fn ask_about_game<R: Runtime>(app: &AppHandle<R>, client: &reqwest::Client, base: &str, slug: &str, rest: &str) -> Option<reqwest::Response> {
+    if crate::catalog_gone::is_gone(app, slug) {
+        return None;
+    }
+    let res = client.get(format!("{base}/api/games/{slug}{rest}")).send().await.ok()?;
+    if crate::catalog_gone::says_gone(res.status().as_u16()) {
+        crate::catalog_gone::set(app, slug, true);
+        return None;
+    }
+    Some(res)
+}
+
 pub(crate) async fn fetch_meta(client: &reqwest::Client, endpoint: &str, slug: &str) -> Option<CatalogMeta> {
     let res = client.get(format!("{endpoint}/api/games/{slug}")).send().await.ok()?;
     if !res.status().is_success() {
@@ -1751,6 +1918,24 @@ pub fn safe_name(name: &str) -> String {
 /// no plain spelling (a Japanese title) is left out; when nothing is left,
 /// `fallback` (the kryo.to slug) names it.
 pub fn plain_name(name: &str, fallback: Option<&str>) -> String {
+    let out = latin(name);
+    let named = out.chars().any(|c| c.is_ascii_alphanumeric());
+    match fallback.filter(|_| !named) {
+        Some(slug) => safe_name(slug),
+        None => safe_name(&out),
+    }
+}
+
+/// `name` in plain Latin letters (`Ōkami` is `Okami`, `Baldur’s` is
+/// `Baldur's`), leaving out what has no plain spelling: a folder's name, and
+/// what online-fix.me's Latin-only search can find a title by.
+pub fn latin(name: &str) -> String {
+    latin_with(name, |_| "")
+}
+
+/// `latin`, with `other` saying what a character with no plain spelling
+/// becomes.
+pub fn latin_with(name: &str, other: impl Fn(char) -> &'static str) -> String {
     let mut out = String::with_capacity(name.len());
     for c in name.chars() {
         if c.is_ascii() {
@@ -1771,49 +1956,53 @@ pub fn plain_name(name: &str, fallback: Option<&str>) -> String {
             'à'..='å' | 'ā' | 'ă' | 'ą' => "a",
             'Æ' => "AE",
             'æ' => "ae",
-            'Ç' | 'Ć' | 'Č' => "C",
-            'ç' | 'ć' | 'č' => "c",
+            'Ç' | 'Ć' | 'Ĉ' | 'Ċ' | 'Č' => "C",
+            'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' => "c",
             'Ď' | 'Đ' | 'Ð' => "D",
             'ď' | 'đ' | 'ð' => "d",
-            'È'..='Ë' | 'Ē' | 'Ė' | 'Ę' | 'Ě' => "E",
-            'è'..='ë' | 'ē' | 'ė' | 'ę' | 'ě' => "e",
-            'Ğ' => "G",
-            'ğ' => "g",
-            'Ì'..='Ï' | 'Ī' | 'İ' => "I",
-            'ì'..='ï' | 'ī' | 'ı' => "i",
-            'Ł' => "L",
-            'ł' => "l",
-            'Ñ' | 'Ń' | 'Ň' => "N",
-            'ñ' | 'ń' | 'ň' => "n",
-            'Ò'..='Ö' | 'Ø' | 'Ō' | 'Ő' => "O",
-            'ò'..='ö' | 'ø' | 'ō' | 'ő' => "o",
+            'È'..='Ë' | 'Ē' | 'Ĕ' | 'Ė' | 'Ę' | 'Ě' => "E",
+            'è'..='ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' => "e",
+            'Ĝ' | 'Ğ' | 'Ġ' | 'Ģ' => "G",
+            'ĝ' | 'ğ' | 'ġ' | 'ģ' => "g",
+            'Ĥ' | 'Ħ' => "H",
+            'ĥ' | 'ħ' => "h",
+            'Ì'..='Ï' | 'Ĩ' | 'Ī' | 'Ĭ' | 'Į' | 'İ' => "I",
+            'ì'..='ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' | 'ı' => "i",
+            'Ĵ' => "J",
+            'ĵ' => "j",
+            'Ķ' => "K",
+            'ķ' => "k",
+            'Ĺ' | 'Ļ' | 'Ľ' | 'Ŀ' | 'Ł' => "L",
+            'ĺ' | 'ļ' | 'ľ' | 'ŀ' | 'ł' => "l",
+            'Ñ' | 'Ń' | 'Ņ' | 'Ň' => "N",
+            'ñ' | 'ń' | 'ņ' | 'ň' => "n",
+            'Ò'..='Ö' | 'Ø' | 'Ō' | 'Ŏ' | 'Ő' | 'Ơ' => "O",
+            'ò'..='ö' | 'ø' | 'ō' | 'ŏ' | 'ő' | 'ơ' => "o",
             'Œ' => "OE",
             'œ' => "oe",
-            'Ř' => "R",
-            'ř' => "r",
-            'Ś' | 'Š' | 'Ş' => "S",
-            'ś' | 'š' | 'ş' => "s",
+            'Ŕ' | 'Ŗ' | 'Ř' => "R",
+            'ŕ' | 'ŗ' | 'ř' => "r",
+            'Ś' | 'Ŝ' | 'Š' | 'Ş' | 'Ș' => "S",
+            'ś' | 'ŝ' | 'š' | 'ş' | 'ș' => "s",
             'ß' => "ss",
-            'Ť' => "T",
-            'ť' => "t",
+            'Ţ' | 'Ť' | 'Ŧ' | 'Ț' => "T",
+            'ţ' | 'ť' | 'ŧ' | 'ț' => "t",
             'Þ' => "Th",
             'þ' => "th",
-            'Ù'..='Ü' | 'Ū' | 'Ů' | 'Ű' => "U",
-            'ù'..='ü' | 'ū' | 'ů' | 'ű' => "u",
-            'Ý' | 'Ÿ' => "Y",
-            'ý' | 'ÿ' => "y",
+            'Ù'..='Ü' | 'Ũ' | 'Ū' | 'Ŭ' | 'Ů' | 'Ű' | 'Ų' | 'Ư' => "U",
+            'ù'..='ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' | 'ư' => "u",
+            'Ŵ' => "W",
+            'ŵ' => "w",
+            'Ý' | 'Ÿ' | 'Ŷ' => "Y",
+            'ý' | 'ÿ' | 'ŷ' => "y",
             'Ź' | 'Ż' | 'Ž' => "Z",
             'ź' | 'ż' | 'ž' => "z",
             // ™, ®, ©, symbols and scripts with no plain spelling.
-            _ => "",
+            _ => other(c),
         };
         out.push_str(plain);
     }
-    let named = out.chars().any(|c| c.is_ascii_alphanumeric());
-    match fallback.filter(|_| !named) {
-        Some(slug) => safe_name(slug),
-        None => safe_name(&out),
-    }
+    out
 }
 
 
@@ -1824,7 +2013,8 @@ async fn fill_meta<R: Runtime>(app: &AppHandle<R>, id: &str, client: &reqwest::C
         return;
     }
     let Some(slug) = &item.slug else { return };
-    if let Some(meta) = fetch_meta(client, endpoint, slug).await {
+    let Some(res) = ask_about_game(app, client, endpoint, slug, "").await.filter(|r| r.status().is_success()) else { return };
+    if let Some(meta) = res.json::<serde_json::Value>().await.ok().map(|json| meta_from_api(&json)) {
         edit(app, id, |d| {
             // The current release's size says nothing about another's.
             if d.release.is_none() {
@@ -1855,7 +2045,7 @@ async fn already_installed<R: Runtime>(app: &AppHandle<R>, id: &str, client: &re
     if installed.is_none() && d.mirror.is_none() {
         return false;
     }
-    let json = downloads_json(client, endpoint, &d).await;
+    let json = downloads_json(app, client, endpoint, &d).await;
     // The same build number, but kryo.to's file is another one now (replaced,
     // or a new upload that has no number): that is an update, not a second press.
     let installed = installed.filter(|g| !json.as_ref().is_some_and(|j| replaced(j, g.build_sha.as_deref(), d.release.as_deref())));
@@ -1923,7 +2113,9 @@ fn already_had<R: Runtime>(app: &AppHandle<R>, id: &str) -> bool {
     let Some(game) = installed_build_in(&games, &d).filter(|g| Path::new(&g.install_dir).is_dir()) else { return false };
     let body = format!("{} is already in your Library, on this build.", game.title);
     let _ = app.emit("notify", Notice::new("Already installed", &body, Some(game.id.clone())));
-    let _ = std::fs::remove_file(&d.archive_path);
+    if let Some(path) = unshared_archive(app, &d) {
+        let _ = std::fs::remove_file(path);
+    }
     drop_row(app, id);
     true
 }
@@ -1963,7 +2155,7 @@ fn is_dlc_link(url: &str) -> bool {
 }
 
 /// The label kryo.to gives a DLC, from its file's name.
-fn dlc_label(file: &str) -> Option<String> {
+pub(crate) fn dlc_label(file: &str) -> Option<String> {
     dlc_parts(file).map(|(_, name)| format!("DLC: {name}"))
 }
 
@@ -2012,9 +2204,9 @@ fn file_kind(json: &serde_json::Value, file: Option<&str>, page: Option<&str>) -
 
 /// What this row fetches. A DLC's link says so; anything else is asked of kryo.to.
 /// `/api/games/<slug>/downloads` for this row's game, when it names one.
-async fn downloads_json(client: &reqwest::Client, endpoint: &str, d: &Download) -> Option<serde_json::Value> {
+async fn downloads_json<R: Runtime>(app: &AppHandle<R>, client: &reqwest::Client, endpoint: &str, d: &Download) -> Option<serde_json::Value> {
     let slug = d.slug.as_deref()?;
-    let res = client.get(format!("{endpoint}/api/games/{slug}/downloads")).send().await.ok()?;
+    let res = ask_about_game(app, client, endpoint, slug, "/downloads").await?;
     res.json::<serde_json::Value>().await.ok()
 }
 
@@ -2094,6 +2286,7 @@ async fn mint_link<R: Runtime>(app: &AppHandle<R>, id: &str) -> Result<(), Strin
                 continue;
             }
             Err(crate::phone::MintError::Other(e)) => return Err(e),
+            Err(crate::phone::MintError::SignedOut) => return Err(signed_out(app, &d)),
             // Cloudflare's check, which only the game's download window can
             // pass: it opens, and the link its Download mints carries this
             // row on (`waiting_addon`), as a refused game's does.
@@ -2113,6 +2306,40 @@ async fn mint_link<R: Runtime>(app: &AppHandle<R>, id: &str) -> Result<(), Strin
     Err(unreachable.unwrap_or_else(|| "Could not reach kryo.to.".into()))
 }
 
+/// kryo.to does not know this app's account (a guest, or a session it no
+/// longer takes), so it mints nothing here. Either way the row waits for a
+/// sign-in and goes again by itself once kryo.to reports one
+/// (phone.rs `wait_for_sign_in`). A game opens Sign in. An add-on still has
+/// its game's download window, where the page's own check lets a signed-out
+/// player through: that opens instead, and the link its Download mints
+/// carries the row on (`waiting_addon`, which looks for "download window" in
+/// the text).
+fn signed_out<R: Runtime>(app: &AppHandle<R>, d: &Download) -> String {
+    let addon = d.addon_release.is_some();
+    crate::phone::wait_for_sign_in(app, &d.id, !addon);
+    if !addon {
+        return crate::phone::SIGNED_OUT.into();
+    }
+    if let Some(slug) = d.slug.as_deref().filter(|s| open_window_once(s)) {
+        let _ = app.emit_to("main", "store-download-page", slug.to_string());
+    }
+    ADDON_SIGNED_OUT.into()
+}
+
+/// A row stopped only to wait for a sign-in (`signed_out`): not an app error.
+fn waits_for_sign_in(error: &str) -> bool {
+    error == crate::phone::SIGNED_OUT || error == ADDON_SIGNED_OUT || error == REFUSED_SIGNED_OUT
+}
+
+/// An add-on row while nobody is signed in to kryo.to here (see `signed_out`).
+pub const ADDON_SIGNED_OUT: &str =
+    "You are signed out of kryo.to, so the app cannot fetch this add-on by itself. Sign in and it carries on, or press Download on it in the game's download window.";
+
+/// Our own link refused with nobody signed in here (`refused_ours`): it waits
+/// for a sign-in too. It says "once you are signed in", as the others do, so
+/// the bottom bar counts it as waiting, not failed.
+const REFUSED_SIGNED_OUT: &str = "kryo.to refused the link: it was made for another connection than the one this app downloads over (a VPN, a proxy, or a mobile or satellite line can do this). Sign in to kryo.to in Kryoto Desktop: the app then asks for the link over its own connection, and the download carries on by itself once you are signed in.";
+
 /// Our own link refused (made for another network, or run out), and no
 /// family passes: this app mints the same file again for this PC, so the
 /// download carries on without the player. Only a link for the very same
@@ -2123,8 +2350,13 @@ async fn remint_same_file<R: Runtime>(app: &AppHandle<R>, id: &str) -> bool {
     let Some(file) = link_file(&before.url) else { return false };
     if let Err(e) = mint_link(app, id).await {
         // An error, so it reaches the reports: until 0.3.9 nothing said why
-        // a refused link was never replaced (KB-0072).
-        crate::logging::error("download", &format!("{id}: could not mint the link again: {e}"));
+        // a refused link was never replaced (KB-0072). Nobody signed in is
+        // only a wait for a sign-in.
+        if waits_for_sign_in(&e) {
+            crate::logging::warn("download", &format!("{id}: could not mint the link again: {e}"));
+        } else {
+            crate::logging::error("download", &format!("{id}: could not mint the link again: {e}"));
+        }
         return false;
     }
     let after = edit(app, id, |_| {});
@@ -2139,6 +2371,17 @@ async fn remint_same_file<R: Runtime>(app: &AppHandle<R>, id: &str) -> bool {
     });
     persist(app);
     false
+}
+
+/// The whole archive is on the disk, so Retry or Resume can skip fetching it.
+/// One stream counts only what the disk confirmed (`synced`), not the live
+/// count: after a failed last sync, Retry used to install what the disk never
+/// confirmed (KB-0308).
+fn fully_fetched(d: &Download) -> bool {
+    !d.archive_path.is_empty()
+        && d.total.is_some_and(|t| t > 0 && d.received >= t)
+        && d.segments.iter().all(|s| s.done >= s.len())
+        && (!d.segments.is_empty() || d.synced.is_none_or(|s| d.total.is_some_and(|t| s >= t)))
 }
 
 async fn run<R: Runtime>(app: &AppHandle<R>, id: &str, flag: &Arc<AtomicU8>) -> Result<(), String> {
@@ -2187,50 +2430,37 @@ async fn run<R: Runtime>(app: &AppHandle<R>, id: &str, flag: &Arc<AtomicU8>) -> 
         mint_link(app, id).await?;
     }
 
-    let is_mirror = edit(app, id, |_| {}).is_some_and(|d| d.mirror.is_some());
-    let (mut client, mut connections) = (client.clone(), settings.connections);
-    // Our own link: see `own_client`.
-    let jar = Arc::new(reqwest::cookie::Jar::default());
-    if !is_mirror {
-        if let Some(ours) = own_client(app, id, &jar) {
-            client = ours;
+    // The player's own archive: nothing to fetch. Checked where it is, then
+    // installed exactly as a finished download is.
+    if item.from_file {
+        match check_own_file(app, id, flag, &client).await {
+            Ok(()) => {}
+            Err(_) if flag.load(Ordering::SeqCst) != RUN => return settle_stopped(app, id, flag),
+            Err(e) => return Err(e),
         }
-    }
-    let already_complete = {
-        let d = edit(app, id, |_| {}).ok_or("The download is gone.")?;
-        let fetched = !d.archive_path.is_empty() && d.total.is_some_and(|t| t > 0 && d.received >= t) && d.segments.iter().all(|s| s.done >= s.len());
-        // Fetched once, but the file has gone since (an antivirus took it, or
-        // somebody tidied the folder): Retry fetches it again. It used to fail
-        // the same way for ever, "Could not read the archive to check it".
-        // An unpack in place has eaten its archive on purpose.
-        let path = Path::new(&d.archive_path);
-        let there = path.is_file() || crate::hatchzip::resumes(path);
-        if fetched && !there {
-            crate::logging::warn("download", &format!("{id}: the finished archive is gone; fetching it again"));
-            discard(app, id);
+        edit(app, id, |d| d.notice = None);
+        if edit(app, id, |_| {}).and_then(|d| d.addon).is_some() {
+            return crate::addons::install(app, id, &settings).await;
         }
-        fetched && there
-    };
-    if !already_complete {
-        if is_mirror {
-            match mirror_client(app, id, flag, false, settings.connections).await {
-                Ok(v) => (client, connections) = v,
-                Err(_) if flag.load(Ordering::SeqCst) != RUN => return settle_stopped(app, id, flag),
-                Err(e) => return Err(e),
-            }
-        }
-        set_status(app, id, Status::Downloading, None);
-        let limiter = Arc::new(Limiter::new(settings.speed_limit_mb));
-        // filez.stream: ciphertext by the host's grants, opened chunk by chunk here.
-        let filez = if is_mirror { edit(app, id, |_| {}).and_then(|d| crate::resolvers::filez::file_for(&d.url)) } else { None };
-        let done = match filez {
-            Some(file) => fetch_filez(app, id, flag, &mut client, &settings, &limiter, file).await?,
-            None => fetch_all(app, id, flag, &mut client, &mut connections, &settings, &limiter, is_mirror, &jar).await?,
+        return match install(app, id, &settings, flag).await {
+            Err(_) if flag.load(Ordering::SeqCst) != RUN => settle_stopped(app, id, flag),
+            done => done,
         };
-        if !done {
-            return settle_stopped(app, id, flag);
-        }
     }
+
+    // A mirror that fails hands the row on to the next source in the
+    // player's download order (`hand_on`), and it is fetched again from there.
+    let client = loop {
+        match fetch_source(app, id, flag, &settings, &client).await {
+            Ok(Some(client)) => break client,
+            Ok(None) => return settle_stopped(app, id, flag),
+            Err((why, blame)) => match hand_on(app, id, flag, &settings, &why, blame).await {
+                HandOn::Moved => {}
+                HandOn::Stopped => return settle_stopped(app, id, flag),
+                HandOn::Stands => return Err(why),
+            },
+        }
+    };
     identify(app, id, &client).await;
     // A DLC kryo.to's answer did not place (it was out of reach, or leaves links
     // out for this caller) still says what it is in its name.
@@ -2257,6 +2487,91 @@ async fn run<R: Runtime>(app: &AppHandle<R>, id: &str, flag: &Arc<AtomicU8>) -> 
         Err(_) if flag.load(Ordering::SeqCst) != RUN => settle_stopped(app, id, flag),
         done => done,
     }
+}
+
+/// Fetch the archive from the row's source, our own link or its mirror.
+/// `Ok(None)`: paused or cancelled. The error says whether the source is to
+/// blame (its page could not be solved), which another source may get past.
+async fn fetch_source<R: Runtime>(
+    app: &AppHandle<R>,
+    id: &str,
+    flag: &Arc<AtomicU8>,
+    settings: &crate::settings::Settings,
+    client: &reqwest::Client,
+) -> Result<Option<reqwest::Client>, (String, bool)> {
+    let is_mirror = edit(app, id, |_| {}).is_some_and(|d| d.mirror.is_some());
+    let (mut client, mut connections) = (client.clone(), settings.connections);
+    // Our own link: see `own_client`. The pass from an earlier run goes back in.
+    let jar = Arc::new(reqwest::cookie::Jar::default());
+    if !is_mirror {
+        if let Some((pass, url)) = edit(app, id, |_| {}).and_then(|d| Some((d.resume_pass?, url::Url::parse(&d.url).ok()?))) {
+            jar.add_cookie_str(&pass, &url);
+        }
+    }
+    if !is_mirror {
+        if let Some(ours) = own_client(app, id, &jar) {
+            client = ours;
+        }
+    }
+    // Two rows saved before each claimed its own archive can share one file:
+    // this one starts over in a file of its own instead of writing into the
+    // other's.
+    if edit(app, id, |_| {}).is_some_and(|d| !d.from_file && held_elsewhere(app, id, &d.archive_path)) {
+        crate::logging::warn("download", &format!("{id}: its archive is another download's too; starting over in its own file"));
+        edit(app, id, |d| {
+            d.archive_path.clear();
+            d.received = 0;
+            d.synced = None;
+            d.segments.clear();
+            d.verified = false;
+        });
+    }
+    let already_complete = {
+        let d = edit(app, id, |_| {}).ok_or(("The download is gone.".to_string(), false))?;
+        let fetched = fully_fetched(&d);
+        // Fetched once, but the file has gone since (an antivirus took it, or
+        // somebody tidied the folder): Retry fetches it again. It used to fail
+        // the same way for ever, "Could not read the archive to check it".
+        // An unpack in place has eaten its archive on purpose.
+        let path = Path::new(&d.archive_path);
+        let there = path.is_file() || crate::hatchzip::resumes(path);
+        if fetched && !there {
+            crate::logging::warn("download", &format!("{id}: the finished archive is gone; fetching it again"));
+            discard(app, id);
+        }
+        fetched && there
+    };
+    if !already_complete {
+        if is_mirror {
+            // A row handed on here, or carried on from our own server, was
+            // not this host's by the player's pick: it is asked without its
+            // page, which would pop up over whatever is in front (`hand_on`).
+            let taken_over = edit(app, id, |_| {}).is_some_and(|d| !d.tried_sources.is_empty());
+            match mirror_client(app, id, flag, false, taken_over, settings.connections).await {
+                Ok(v) => (client, connections) = v,
+                Err(_) if flag.load(Ordering::SeqCst) != RUN => return Ok(None),
+                Err(e) => return Err((e, true)),
+            }
+        }
+        set_status(app, id, Status::Downloading, None);
+        let limiter = Arc::new(Limiter::new(settings.speed_limit_mb));
+        // filez.stream: ciphertext by the host's grants, opened chunk by chunk here.
+        let filez = if is_mirror { edit(app, id, |_| {}).and_then(|d| crate::resolvers::filez::file_for(&d.url)) } else { None };
+        let done = match filez {
+            Some(file) => fetch_filez(app, id, flag, &mut client, settings, &limiter, file).await.map_err(|e| (e, false))?,
+            None => {
+                let fetched = fetch_all(app, id, flag, &mut client, &mut connections, settings, &limiter, is_mirror, &jar).await;
+                if !is_mirror {
+                    keep_resume_pass(app, id, &jar);
+                }
+                fetched.map_err(|e| (e, false))?
+            }
+        };
+        if !done {
+            return Ok(None);
+        }
+    }
+    Ok(Some(client))
 }
 
 /// Fetch every byte of the archive, riding out dropped connections.
@@ -2299,17 +2614,16 @@ async fn fetch_filez<R: Runtime>(
         && d.segments.len() == filez_segments(file.size).len();
     if !reusable {
         let dir = archive_dir(settings);
-        crate::storage::check_download_room(&dir, Path::new(&settings.library_dir), file.size, file.size, install_size(&d), unpacks_in_place(&d), &d.meta.title)?;
+        crate::storage::check_download_room(&dir, &install_parent(app, &d, settings), file.size, file.size, install_size(&d), unpacks_in_place(&d), &d.meta.title)?;
         let name = safe_name(&file.name);
         std::fs::create_dir_all(&dir).map_err(|e| format!("Cannot write to {}: {e}", dir.display()))?;
-        let path = dir.join(&name);
+        let path = claim(app, id, &dir, &name);
         crate::hatchzip::forget(&path);
         let f = std::fs::File::create(&path).map_err(|e| format!("Cannot write {}: {e}", path.display()))?;
         f.set_len(file.size).map_err(|e| format!("Cannot make room for {}: {e}", path.display()))?;
         drop(f);
         edit(app, id, |d| {
             d.file_name = name.clone();
-            d.archive_path = path.to_string_lossy().into_owned();
             name_from_file(d);
             d.total = Some(file.size);
             d.received = 0;
@@ -2333,7 +2647,7 @@ async fn fetch_filez<R: Runtime>(
             // the other address family: pass its check again, once.
             Err(Transfer::Refused(_)) if !asked_again => {
                 asked_again = true;
-                match mirror_client(app, id, flag, true, FILEZ_CONNECTIONS as u32).await {
+                match mirror_client(app, id, flag, true, false, FILEZ_CONNECTIONS as u32).await {
                     Ok((c, _)) => *client = c,
                     Err(_) if flag.load(Ordering::SeqCst) != RUN => return Ok(false),
                     Err(e) => return Err(e),
@@ -2536,7 +2850,7 @@ async fn filez_range(
             Err(_) if last_data.elapsed() >= STALL_TIMEOUT => return Err(Transfer::Retry(format!("no data for {} s", STALL_TIMEOUT.as_secs()))),
             Err(_) => continue,
             Ok(None) => break,
-            Ok(Some(Err(e))) => return Err(Transfer::Retry(e.to_string())),
+            Ok(Some(Err(e))) => return Err(Transfer::Retry(crate::logging::why(&e.without_url()))),
             Ok(Some(Ok(bytes))) => {
                 limiter.take(bytes.len() as u64).await;
                 sealed.extend_from_slice(&bytes);
@@ -2589,6 +2903,15 @@ async fn fetch_all<R: Runtime>(
     let mut failures = 0u32;
     let mut restarts = 0u32;
     let mut asked_again = false;
+    // What had arrived when our own link was last asked for again.
+    let mut own_asked_at: Option<u64> = None;
+    // Every dropped or stalled connection this run, progress or not, the
+    // latest of them in a row (`cuts_lately`), and whether a mirror was asked
+    // to take over.
+    let mut cuts = 0u32;
+    let mut cut_run = (0u32, None);
+    let mut tried_mirrors = false;
+    let mut is_mirror = is_mirror;
     let mut refreshed = 0u32;
     // Once a server has answered a range with the whole file, it gets one
     // stream for the rest of this run.
@@ -2607,6 +2930,13 @@ async fn fetch_all<R: Runtime>(
         match step {
             Ok(true) => {
                 edit(app, id, |d| d.notice = None);
+                // Counted where the reports can see it: retries are warnings,
+                // which never leave this PC, so nobody could tell how often
+                // a host cuts downloads that still finish (KB-0117).
+                if cuts >= 3 {
+                    let from = edit(app, id, |_| {}).map(|d| source_of(d.mirror.as_ref().map_or(d.url.as_str(), |m| m.page.as_str()))).unwrap_or_default();
+                    crate::logging::error("download", &format!("{id}: finished from {from} after {cuts} dropped or stalled connections"));
+                }
                 return Ok(true);
             }
             Ok(false) => {
@@ -2615,10 +2945,11 @@ async fn fetch_all<R: Runtime>(
             }
             Err(Transfer::Fatal(e)) => return Err(e),
             // A mirror's address ran out (they are signed, or tied to a
-            // session): ask the mirror again, once per run.
+            // session): ask the mirror again, once per run. A mirror here
+            // with `tried_mirrors` set is one that took over this run.
             Err(Transfer::Refused(_)) if is_mirror && !asked_again => {
                 asked_again = true;
-                match mirror_client(app, id, flag, true, settings.connections).await {
+                match mirror_client(app, id, flag, true, tried_mirrors, settings.connections).await {
                     Ok(v) => (*client, *connections) = v,
                     Err(_) if flag.load(Ordering::SeqCst) != RUN => return Ok(false),
                     Err(e) => return Err(e),
@@ -2629,9 +2960,12 @@ async fn fetch_all<R: Runtime>(
             // out: once a run, the family that passes is found, or the link
             // minted again for this PC (see `fresh_link`); only when that
             // fails does the game's page open so one press re-mints it.
-            Err(Transfer::Refused(code @ (403 | 410))) if !is_mirror && !asked_again => {
-                asked_again = true;
-                match fresh_link(app, id, client, code).await {
+            // Asked again once per stretch of progress, not once per run: a
+            // link that passed and moved bytes can be refused later in the
+            // same run (a reconnect that left from another network).
+            Err(Transfer::Refused(code @ (403 | 410))) if !is_mirror && own_asked_at.is_none_or(|at| received_now(app, id) > at) => {
+                own_asked_at = Some(received_now(app, id));
+                match fresh_link(app, id, client, code, jar).await {
                     Some(other) => {
                         *client = other;
                         set_status(app, id, Status::Downloading, None);
@@ -2662,7 +2996,7 @@ async fn fetch_all<R: Runtime>(
                 edit(app, id, |d| d.notice = Some("The connection slowed down. Reconnecting.".into()));
                 emit(app, true);
                 if is_mirror {
-                    match mirror_client(app, id, flag, true, settings.connections).await {
+                    match mirror_client(app, id, flag, true, tried_mirrors, settings.connections).await {
                         Ok(v) => (*client, *connections) = v,
                         Err(_) if flag.load(Ordering::SeqCst) != RUN => return Ok(false),
                         // The page cannot be asked again right now: the old link still works.
@@ -2680,14 +3014,43 @@ async fn fetch_all<R: Runtime>(
                     failures = 0;
                 }
                 failures += 1;
+                cuts += 1;
+                let lately = cuts_lately(&mut cut_run, Instant::now());
+                // Our own server keeps cutting the download: the same archive
+                // from one of the game's mirrors, for the bytes still missing
+                // (KB-0117, 2026-11-22: 20 of 30 ranges cut in 50 s, players
+                // on "Reconnecting." for half an hour).
+                if !is_mirror && !tried_mirrors && lately >= OWN_CUTS_BEFORE_MIRROR {
+                    tried_mirrors = true;
+                    match take_over_from_mirror(app, id, flag, settings).await {
+                        Ok((mirror_client, n, host)) => {
+                            crate::logging::error("download", &format!("{id}: Kryoto's own server cut the download {cuts} times ({e}); carrying on from {host}"));
+                            *client = mirror_client;
+                            *connections = n;
+                            is_mirror = true;
+                            failures = 0;
+                            edit(app, id, |d| d.notice = Some(format!("Our file host is having trouble; continuing from {host}.")));
+                            emit(app, true);
+                            continue;
+                        }
+                        // Paused while a mirror was asked: not a failure.
+                        Err(_) if flag.load(Ordering::SeqCst) != RUN => {
+                            edit(app, id, |d| d.notice = None);
+                            return Ok(false);
+                        }
+                        Err(why) => {
+                            crate::logging::error("download", &format!("{id}: Kryoto's own server cut the download {cuts} times ({e}); no mirror could take over: {why}"));
+                        }
+                    }
+                }
                 if failures > MAX_FAILURES {
-                    return Err(format!("The connection kept dropping ({e}). Resume to try again."));
+                    return Err(kept_failing(&e));
                 }
                 let wait = backoff(failures);
                 crate::logging::warn("download", &format!("{id}: {e}; trying again in {wait} s"));
                 edit(app, id, |d| {
                     d.speed = 0;
-                    d.notice = Some(format!("Connection lost. Trying again in {wait} s."));
+                    d.notice = Some(retry_notice(&e, wait));
                 });
                 emit(app, true);
                 if !wait_unless_stopped(flag, wait).await {
@@ -2707,13 +3070,405 @@ async fn fetch_all<R: Runtime>(
     }
 }
 
+/// Dropped or stalled connections to our own server in a row (`CUT_GAP`)
+/// before a mirror is asked to carry on. With the back-off between them,
+/// about a minute of trying; it used to retry for as long as each try moved
+/// a byte.
+const OWN_CUTS_BEFORE_MIRROR: u32 = 6;
+
+/// A cut this long after the one before starts the count again. Cuts back to
+/// back are one range stalling through all four tries (up to a minute each)
+/// and the wait after: about five minutes apart on a server that answers late
+/// and then sends nothing. A fixed window missed those once a try ran past
+/// 40 s. Cuts spread over a long, healthy download on a mobile line (one an
+/// hour) never add up, and used to move it to a mirror for good.
+const CUT_GAP: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// A cut at `now`: how many came in a row, each within `CUT_GAP` of the last.
+fn cuts_lately(run: &mut (u32, Option<Instant>), now: Instant) -> u32 {
+    let (count, last) = run;
+    match last {
+        Some(t) if now.duration_since(*t) <= CUT_GAP => *count += 1,
+        _ => *count = 1,
+    }
+    *last = Some(now);
+    *count
+}
+
+/// A game's `/downloads` listing on kryo.to: with the player's session when
+/// there is one (it lists what this account may fetch), else as anyone.
+async fn sources_listing<R: Runtime>(app: &AppHandle<R>, slug: &str, settings: &crate::settings::Settings) -> Result<serde_json::Value, String> {
+    if let Ok(session) = crate::phone::session(app) {
+        return crate::phone::listing(&session, slug).await;
+    }
+    let endpoint = crate::settings::catalog_endpoint(settings);
+    client_builder()
+        .build()
+        .map_err(|e| e.to_string())?
+        .get(format!("{endpoint}/api/games/{slug}/downloads"))
+        .send()
+        .await
+        .map_err(|e| crate::logging::why(&e.without_url()))?
+        .json()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// The build a row downloads, in kryo.to's listing: the version picked, else the current one.
+fn listed_build<'a>(listing: &'a serde_json::Value, release: Option<&str>) -> Option<&'a serde_json::Value> {
+    let releases: Vec<&serde_json::Value> = listing["releases"].as_array().into_iter().flatten().collect();
+    release
+        .and_then(|v| releases.iter().find(|r| r["version"].as_str() == Some(v)))
+        .or_else(|| releases.iter().find(|r| r["primary"].as_bool() == Some(true)))
+        .copied()
+}
+
+/// The build has our own copy: a link of kryo.to's own, and not archived
+/// (an archived build is on its mirrors only), as the Library reads it.
+fn has_own_copy(listing: &serde_json::Value, release: Option<&str>) -> bool {
+    listed_build(listing, release).is_some_and(|r| {
+        r["archived"].as_bool() != Some(true)
+            && r["links"].as_array().into_iter().flatten().filter_map(|l| l["url"].as_str()).any(|u| u.starts_with("/api/download/"))
+    })
+}
+
+/// The mirror pages kryo.to lists for the build a row downloads, in its order.
+fn mirror_pages(listing: &serde_json::Value, release: Option<&str>) -> Vec<String> {
+    listed_build(listing, release)
+        .map(|r| {
+            r["links"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|l| l["url"].as_str())
+                .filter(|u| crate::resolvers::classify(u).is_some())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The size kryo.to lists for the build's file (`listed_build`): the one of
+/// this name, else its only one.
+fn listed_size(listing: &serde_json::Value, release: Option<&str>, file: Option<&str>) -> Option<u64> {
+    let sizes: Vec<(Option<&str>, u64)> = listed_build(listing, release)?["hashes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|h| Some((h["name"].as_str(), h["bytes"].as_u64()?)))
+        .collect();
+    let same = |n: &str| file.is_some_and(|f| safe_name(n).eq_ignore_ascii_case(&safe_name(f)));
+    let named = sizes.iter().find(|(n, _)| n.is_some_and(same));
+    named.or((sizes.len() == 1).then(|| &sizes[0])).map(|(_, b)| *b)
+}
+
+/// The size a mirror's copy must have to carry this download on: the one our
+/// host said. When it failed on the very first request, nothing is on disk
+/// and the size kryo.to lists for the build (`listed`) is the one, so the
+/// mirror starts it from zero with this file and not another packaging of
+/// the build (a `.rar` part, an older upload). Bytes on disk of a file whose
+/// size is not known cannot be matched to anyone's copy.
+fn takeover_size(total: Option<u64>, received: u64, listed: Option<u64>) -> Result<u64, &'static str> {
+    match (total, listed) {
+        (Some(t), _) => Ok(t),
+        (None, _) if received > 0 => Err("the file's size is not known yet"),
+        (None, Some(l)) => Ok(l),
+        (None, None) => Err("kryo.to lists no size for the file to check a mirror's copy by"),
+    }
+}
+
+/// Our own server keeps cutting this download: the same archive from one of
+/// the game's mirrors carries it on, from where every range got to. A mirror
+/// is only taken when its file is this one: the same size, and the same first
+/// bytes as what is on disk (the 7z start header, which names the archive's
+/// end). The checksum at the end still checks every byte. When nothing came
+/// from our host at all, a copy of the size kryo.to lists starts it (`takeover_size`).
+/// Mirrors are asked in the player's download order, and never one this row
+/// already failed at; once one takes over, our copy counts as failed for this
+/// row. The mirror's client, its connection count and its name.
+async fn take_over_from_mirror<R: Runtime>(app: &AppHandle<R>, id: &str, flag: &AtomicU8, settings: &crate::settings::Settings) -> Result<(reqwest::Client, u32, String), String> {
+    let d = edit(app, id, |_| {}).ok_or("The download is gone.")?;
+    let slug = d.slug.clone().ok_or("no game to ask kryo.to about")?;
+    if crate::catalog_gone::is_gone(app, &slug) {
+        return Err("the game is no longer on kryo.to".into());
+    }
+    let listing = sources_listing(app, &slug, settings).await?;
+    let pages = pages_in_order(mirror_pages(&listing, d.release.as_deref()), &settings.download_order, &d.tried_sources);
+    if pages.is_empty() {
+        return Err("the game has no mirror Kryoto downloads from".into());
+    }
+    let file = Some(d.file_name.clone()).filter(|n| !n.is_empty()).or_else(|| file_name_in_link(&d.url));
+    let total = takeover_size(d.total, d.received, listed_size(&listing, d.release.as_deref(), file.as_deref()))?;
+    // What is on disk of the start, to compare (zeros until range 0 has it).
+    let ours: Vec<u8> = std::fs::File::open(&d.archive_path)
+        .and_then(|mut f| {
+            use std::io::Read;
+            let mut b = [0u8; 32];
+            f.read_exact(&mut b)?;
+            Ok(b.to_vec())
+        })
+        .unwrap_or_default();
+    let have_head = d.segments.first().is_some_and(|s| s.start == 0 && s.done >= 32) && ours.len() == 32;
+    let mut why = Vec::new();
+    for page in pages {
+        if flag.load(Ordering::SeqCst) != RUN {
+            return Err("stopped".into());
+        }
+        let host = crate::resolvers::classify(&page).map(|(_, h)| h.to_string()).unwrap_or_default();
+        // filez.stream sends its file sealed, chunk by chunk (`fetch_filez`):
+        // its bytes cannot fill the ranges of a plain download. Left out before
+        // it is asked: resolving it opens its page for its own check.
+        if crate::resolvers::filez::matches(&page) {
+            why.push(format!("{host}: sealed, cannot carry on a plain download"));
+            continue;
+        }
+        // Nobody asked for this mirror, and the player may be in a game: a
+        // host that wants its page for a check is left out, as its window
+        // would pop up and take the focus. Pause is heard while one is asked.
+        if !crate::resolvers::opens_no_page(&page) {
+            why.push(format!("{host}: opens its page for a check"));
+            continue;
+        }
+        let Some(asked) = unless_stopped(flag, crate::resolvers::resolve_without_page(app, &page)).await else {
+            return Err("stopped".into());
+        };
+        let resolved = match asked {
+            Ok(r) => r,
+            Err(e) => {
+                why.push(format!("{host}: {e}"));
+                continue;
+            }
+        };
+        if let Some(size) = resolved.size.filter(|s| *s != total) {
+            why.push(format!("{host}: another size ({size} bytes, ours {total})"));
+            continue;
+        }
+        let (before_url, before_mirror, before_etag) = (d.url.clone(), d.mirror.clone(), d.etag.clone());
+        let state = app.state::<Downloads>();
+        if let Ok(mut map) = state.resolved.lock() {
+            map.insert(id.to_string(), resolved);
+        }
+        edit(app, id, |row| {
+            row.mirror = Some(Mirror { page: page.clone(), host: host.clone() });
+            row.url = page.clone();
+            // Another host's ETag: each range is checked by size from here.
+            row.etag = None;
+        });
+        let taken = async {
+            let (client, n) = mirror_client(app, id, flag, false, true, settings.connections).await?;
+            let url = edit(app, id, |_| {}).map(|r| r.url).unwrap_or_default();
+            let res = send(client.get(&url).header(reqwest::header::RANGE, "bytes=0-31")).await.map_err(|_| "no answer".to_string())?;
+            let size = content_range_of(&res).and_then(|r| r.total);
+            let fits = size == Some(total);
+            if res.status().as_u16() != 206 || !fits || not_the_file(content_type(&res), &[]).is_some() {
+                return Err(format!("answered {} for {} bytes", res.status().as_u16(), size.map_or("?".into(), |s| s.to_string())));
+            }
+            let head = res.bytes().await.map_err(|e| e.to_string())?;
+            if have_head && head.as_ref() != ours.as_slice() {
+                return Err("another file (its first bytes differ)".into());
+            }
+            if not_the_file(None, &head).is_some() {
+                return Err(format!("sent {} instead of the file", looks_like(&head)));
+            }
+            Ok((client, n))
+        }
+        .await;
+        match taken {
+            Ok((client, n)) => {
+                edit(app, id, |row| {
+                    if !row.tried_sources.iter().any(|t| t == OWN_SOURCE) {
+                        row.tried_sources.push(OWN_SOURCE.to_string());
+                    }
+                });
+                persist(app);
+                return Ok((client, n, host));
+            }
+            Err(e) => {
+                why.push(format!("{host}: {e}"));
+                if let Ok(mut map) = state.resolved.lock() {
+                    map.remove(id);
+                }
+                edit(app, id, |row| {
+                    row.url = before_url;
+                    row.mirror = before_mirror;
+                    row.etag = before_etag;
+                });
+            }
+        }
+    }
+    persist(app);
+    Err(why.join("; "))
+}
+
+/// Our own copy, by name in the player's download order (Settings >
+/// Downloads); mirror hosts go by the name the resolvers give them.
+pub const OWN_SOURCE: &str = "kryoto";
+
+/// Where a source stands in the player's download order: its place, or
+/// after every name the order has.
+fn rank_in(order: &[String], name: &str) -> usize {
+    order.iter().position(|o| o.eq_ignore_ascii_case(name)).unwrap_or(order.len())
+}
+
+/// The mirror pages our own server's row may carry on from, in the
+/// player's download order (the hosts it ranks, by their place, then the
+/// rest as kryo.to lists them), without the hosts this row already failed at.
+fn pages_in_order(pages: Vec<String>, order: &[String], tried: &[String]) -> Vec<String> {
+    let host = |p: &str| crate::resolvers::classify(p).map(|(_, h)| h).unwrap_or_default();
+    let mut pages: Vec<String> = pages.into_iter().filter(|p| !tried.iter().any(|t| t.eq_ignore_ascii_case(host(p)))).collect();
+    pages.sort_by_key(|p| rank_in(order, host(p)));
+    pages
+}
+
+/// What every text says whose host's copy is gone or wrong for good: a 404
+/// or 451, a web page or another file where the archive should be, a copy
+/// cut short, a filez.stream file gone or damaged. Retry gets no further there.
+const GONE_FROM_HOST: &str = "Take another mirror";
+
+/// A mirror failure worth handing on: the host's copy is gone for good, or
+/// none of the file is here yet and another source may get past what
+/// stopped this one (its page could not be solved, `blame`, or it refused
+/// the download twice). With part of the file here, a timeout or a refusal
+/// stands, as before: Retry carries on from where it got. Not a full disk,
+/// a write that failed or a dropped line, which follow the player anywhere.
+fn worth_handing_on(why: &str, blame: bool, received: u64) -> bool {
+    why.contains(GONE_FROM_HOST) || (received == 0 && (blame || why.to_ascii_lowercase().contains("another mirror")))
+}
+
+/// Where a failed mirror row goes next by the player's download order: the
+/// first source after `failed` in it that the build has (`has`, and our own
+/// copy when `ours`) and that has not failed yet, else our own copy. None:
+/// no order set, or nothing left to try.
+fn next_source(order: &[String], failed: &str, has: &[&str], ours: bool, tried: &[String]) -> Option<String> {
+    if order.is_empty() {
+        return None;
+    }
+    let open = |name: &str| {
+        let on_build = if name.eq_ignore_ascii_case(OWN_SOURCE) { ours } else { has.iter().any(|h| h.eq_ignore_ascii_case(name)) };
+        on_build && !name.eq_ignore_ascii_case(failed) && !tried.iter().any(|t| t.eq_ignore_ascii_case(name))
+    };
+    let from = order.iter().position(|o| o.eq_ignore_ascii_case(failed)).map_or(0, |i| i + 1);
+    order[from..].iter().find(|o| open(o)).cloned().or_else(|| open(OWN_SOURCE).then(|| OWN_SOURCE.to_string()))
+}
+
+/// The mirrors a failed row may be handed on to, as (host, page): only those
+/// that open no page (`resolvers::opens_no_page`), the rule a takeover from
+/// our own server keeps too (`take_over_from_mirror`). Nobody picked the next
+/// host and the player may be in a game: a page host's check window would
+/// pop up and take the focus. The row is asked there without a page
+/// (`fetch_source`), so a page host could only fail.
+fn hand_on_pages(pages: Vec<String>) -> Vec<(String, String)> {
+    pages
+        .into_iter()
+        .filter(|p| crate::resolvers::opens_no_page(p))
+        .filter_map(|p| crate::resolvers::classify(&p).map(|(_, h)| (h.to_string(), p)))
+        .collect()
+}
+
+/// What `hand_on` did with a failed row.
+enum HandOn {
+    /// It is on its next source, to be fetched from there.
+    Moved,
+    /// The player paused or cancelled it meanwhile.
+    Stopped,
+    /// The failure stands, as it was.
+    Stands,
+}
+
+/// A mirror row failed (`why`), and the player set a download order: the row
+/// moves to the next source in it that the build has, else our own copy, and
+/// starts over there (another host's bytes are not stitched onto these). The
+/// sources it failed at are kept, so it never goes back to one. Nothing is
+/// thrown away until the next source is settled: our own link is asked for
+/// first, and a link that does not come leaves the row as it was.
+async fn hand_on<R: Runtime>(app: &AppHandle<R>, id: &str, flag: &AtomicU8, settings: &crate::settings::Settings, why: &str, blame: bool) -> HandOn {
+    let stopped = || flag.load(Ordering::SeqCst) != RUN;
+    if settings.download_order.is_empty() || stopped() {
+        return HandOn::Stands;
+    }
+    let Some(d) = edit(app, id, |_| {}) else { return HandOn::Stands };
+    let (Some(failed), Some(slug)) = (d.mirror.clone(), d.slug.clone()) else { return HandOn::Stands };
+    if !worth_handing_on(why, blame, d.received) {
+        return HandOn::Stands;
+    }
+    let listing = match sources_listing(app, &slug, settings).await {
+        Ok(l) => l,
+        Err(e) => {
+            crate::logging::warn("download", &format!("{id}: {} failed ({why}); kryo.to's list of sources did not come ({e})", failed.host));
+            return HandOn::Stands;
+        }
+    };
+    if stopped() {
+        return HandOn::Stopped;
+    }
+    let pages = hand_on_pages(mirror_pages(&listing, d.release.as_deref()));
+    let has: Vec<&str> = pages.iter().map(|(h, _)| h.as_str()).collect();
+    let mut tried = d.tried_sources.clone();
+    tried.push(failed.host.clone());
+    // Our link is minted for an account: asked for as a guest, it would open
+    // Sign in and start the row again by itself later (`signed_out`).
+    let ours = has_own_copy(&listing, d.release.as_deref()) && crate::phone::session(app).is_ok();
+    let Some(next) = next_source(&settings.download_order, &failed.host, &has, ours, &tried) else {
+        crate::logging::warn("download", &format!("{id}: {} failed ({why}); no other source in the download order is left (tried {})", failed.host, tried.join(", ")));
+        return HandOn::Stands;
+    };
+    let to_ours = next.eq_ignore_ascii_case(OWN_SOURCE);
+    let to = if to_ours { "Kryoto's own copy".to_string() } else { next.clone() };
+    crate::logging::warn("download", &format!("{id}: {} failed ({why}); trying {to}, next in the download order", failed.host));
+    if to_ours {
+        set_status(app, id, Status::Resolving, None);
+        edit(app, id, |row| row.mirror = None);
+        let minted = mint_link(app, id).await;
+        if minted.is_err() || stopped() {
+            if let Err(e) = &minted {
+                crate::logging::error("download", &format!("{id}: Kryoto's own copy could not be asked for: {e}"));
+            }
+            edit(app, id, |row| {
+                row.mirror = Some(failed.clone());
+                row.url = d.url.clone();
+                row.family = d.family;
+            });
+            persist(app);
+            return if stopped() { HandOn::Stopped } else { HandOn::Stands };
+        }
+    }
+    discard(app, id);
+    if let Ok(mut map) = app.state::<Downloads>().resolved.lock() {
+        map.remove(id);
+    }
+    let page = pages.iter().find(|(h, _)| h.eq_ignore_ascii_case(&next)).map(|(h, p)| Mirror { page: p.clone(), host: h.clone() });
+    edit(app, id, |row| {
+        row.tried_sources = tried.clone();
+        // Another host's file: its size and name are its own, and it is saved
+        // under that name (`identify` matches the file by it).
+        row.total = None;
+        row.archive_path.clear();
+        row.file_name.clear();
+        row.resume_pass = None;
+        if !to_ours {
+            row.family = None;
+            row.mirror = page.clone();
+            if let Some(m) = &page {
+                row.url = m.page.clone();
+            }
+        }
+        row.notice = Some(format!("{} failed. Trying {to}.", failed.host));
+    });
+    persist(app);
+    emit(app, true);
+    HandOn::Moved
+}
+
+// Bytes of the download on disk now.
+fn received_now<R: Runtime>(app: &AppHandle<R>, id: &str) -> u64 {
+    edit(app, id, |_| {}).map(|d| d.received).unwrap_or(0)
+}
+
 /// Throw away what was fetched so far, so the next try starts from zero.
 fn discard<R: Runtime>(app: &AppHandle<R>, id: &str) {
-    if let Some(d) = edit(app, id, |_| {}) {
-        if !d.archive_path.is_empty() {
-            let _ = std::fs::remove_file(&d.archive_path);
-            crate::hatchzip::forget(Path::new(&d.archive_path));
-        }
+    if let Some(path) = edit(app, id, |_| {}).and_then(|d| unshared_archive(app, &d)) {
+        let _ = std::fs::remove_file(&path);
+        crate::hatchzip::forget(Path::new(&path));
     }
     edit(app, id, |d| {
         d.received = 0;
@@ -2725,14 +3480,8 @@ fn discard<R: Runtime>(app: &AppHandle<R>, id: &str) {
     persist(app);
 }
 
-/// What kryo.to says about this exact file: its SHA-256, and whether it is
-/// one of the game's add-ons. Matched by the name it downloads as.
-async fn identify<R: Runtime>(app: &AppHandle<R>, id: &str, client: &reqwest::Client) {
-    let Some(d) = edit(app, id, |_| {}) else { return };
-    let Some(slug) = d.slug.clone() else { return };
-    if d.file_name.is_empty() {
-        return;
-    }
+/// Where a game's `/downloads` listing is asked for its files' hashes.
+pub(crate) fn listing_base<R: Runtime>(app: &AppHandle<R>) -> String {
     #[allow(unused_mut)]
     let mut base = crate::settings::catalog_endpoint(&crate::settings::load(app));
     // Debug builds only, beside KRYOTO_DEV_DOWNLOAD_HOST: the stand-in filehost
@@ -2743,7 +3492,28 @@ async fn identify<R: Runtime>(app: &AppHandle<R>, id: &str, client: &reqwest::Cl
             base = format!("http://{dev}");
         }
     }
-    let Ok(res) = client.get(format!("{base}/api/games/{slug}/downloads")).send().await else { return };
+    base
+}
+
+/// A game's `/api/games/<slug>/downloads` listing, read whatever the status:
+/// signed out it still carries every file's hash (only links are withheld).
+pub(crate) async fn game_listing<R: Runtime>(app: &AppHandle<R>, client: &reqwest::Client, slug: &str) -> Option<serde_json::Value> {
+    let res = ask_about_game(app, client, &listing_base(app), slug, "/downloads").await?;
+    // An error page or a busy answer is no listing: "matches nothing" must
+    // only ever be said from a real one.
+    res.json::<serde_json::Value>().await.ok().filter(|j| j["releases"].is_array() || j["hashes"].is_array())
+}
+
+/// What kryo.to says about this exact file: its SHA-256, and whether it is
+/// one of the game's add-ons. Matched by the name it downloads as.
+async fn identify<R: Runtime>(app: &AppHandle<R>, id: &str, client: &reqwest::Client) {
+    let Some(d) = edit(app, id, |_| {}) else { return };
+    let Some(slug) = d.slug.clone() else { return };
+    if d.file_name.is_empty() {
+        return;
+    }
+    let base = listing_base(app);
+    let Some(res) = ask_about_game(app, client, &base, &slug, "/downloads").await else { return };
     let Ok(json) = res.json::<serde_json::Value>().await else { return };
     let hint = FileHint {
         size: d.total,
@@ -2898,20 +3668,10 @@ pub fn match_file_with(json: &serde_json::Value, file: &str, hint: &FileHint) ->
     FileMatch::default()
 }
 
-/// Check the archive against the SHA-256 kryo.to lists for it. A mismatch
-/// keeps the archive and marks it (`hash_mismatch`): Install anyway uses it,
-/// Retry deletes it and downloads it again.
-async fn verify<R: Runtime>(app: &AppHandle<R>, id: &str, flag: &Arc<AtomicU8>) -> Result<(), String> {
+/// The SHA-256 of this row's archive, read off the window's thread with the
+/// row's progress (Checked x of y). `Err(STOPPED)` on Pause or Cancel.
+async fn hash_archive<R: Runtime>(app: &AppHandle<R>, id: &str, flag: &Arc<AtomicU8>) -> Result<String, String> {
     let d = edit(app, id, |_| {}).ok_or("The download is gone.")?;
-    let Some(expected) = d.sha256.clone() else { return Ok(()) };
-    // Partly unpacked in place, what is left of it can only fail the check.
-    if d.verified || crate::hatchzip::resumes(Path::new(&d.archive_path)) {
-        return Ok(());
-    }
-    if flag.load(Ordering::SeqCst) != RUN {
-        return Err(STOPPED.into());
-    }
-    set_status(app, id, Status::Verifying, None);
     let stop = flag.clone();
     let path = PathBuf::from(&d.archive_path);
     let total = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
@@ -2950,8 +3710,43 @@ async fn verify<R: Runtime>(app: &AppHandle<R>, id: &str, flag: &Arc<AtomicU8>) 
     if flag.load(Ordering::SeqCst) != RUN {
         return Err(STOPPED.into());
     }
+    Ok(actual)
+}
+
+/// Check the archive against the SHA-256 kryo.to lists for it. A mismatch
+/// keeps the archive and marks it (`hash_mismatch`): Install anyway uses it,
+/// Retry deletes it and downloads it again.
+async fn verify<R: Runtime>(app: &AppHandle<R>, id: &str, flag: &Arc<AtomicU8>) -> Result<(), String> {
+    let d = edit(app, id, |_| {}).ok_or("The download is gone.")?;
+    let Some(expected) = d.sha256.clone() else { return Ok(()) };
+    // Partly unpacked in place, what is left of it can only fail the check.
+    if d.verified || crate::hatchzip::resumes(Path::new(&d.archive_path)) {
+        return Ok(());
+    }
+    if flag.load(Ordering::SeqCst) != RUN {
+        return Err(STOPPED.into());
+    }
+    set_status(app, id, Status::Verifying, None);
+    let total = std::fs::metadata(&d.archive_path).map(|m| m.len()).unwrap_or(0);
+    let actual = hash_archive(app, id, flag).await?;
     if actual != expected {
-        crate::logging::error("download", &format!("{id}: sha256 {actual} is not {expected}"));
+        // Who served it and what it is, so the reports can tell a host's bad
+        // copy from a torn transfer (KB-0367: the same wrong file on several
+        // PCs, and nothing said from where). No address, no link.
+        let source = source_of(d.mirror.as_ref().map_or(d.url.as_str(), |m| m.page.as_str()));
+        let head = std::fs::File::open(&d.archive_path)
+            .and_then(|mut f| {
+                use std::io::Read;
+                let mut b = [0u8; 32];
+                let n = f.read(&mut b)?;
+                Ok(b[..n].to_vec())
+            })
+            .unwrap_or_default();
+        let declared = seven_z_length(&head).map(|n| format!(", its header says {n} bytes")).unwrap_or_default();
+        crate::logging::error(
+            "download",
+            &format!("{id}: sha256 {actual} is not {expected} (from {source}, {total} bytes, starts as {}{declared})", looks_like(&head)),
+        );
         // The archive stays: the player decides between installing it anyway
         // and downloading it again (Retry, which throws this copy away).
         edit(app, id, |d| {
@@ -2959,7 +3754,11 @@ async fn verify<R: Runtime>(app: &AppHandle<R>, id: &str, flag: &Arc<AtomicU8>) 
             d.extracted = 0;
             d.extract_total = None;
         });
-        return Err("The archive doesn't match kryo.to's checksum. Install it anyway, or Retry to download it again.".into());
+        // A mirror gives the same wrong copy every time: Retry from it is no use.
+        if d.mirror.is_some() {
+            return Err(format!("The archive from {source} doesn't match kryo.to's checksum: that copy is not the right file. Take another mirror or Kryoto's own copy, or Install it anyway."));
+        }
+        return Err(format!("The archive from {source} doesn't match kryo.to's checksum. Install it anyway, or Retry to download it again."));
     }
     edit(app, id, |d| {
         d.verified = true;
@@ -2967,6 +3766,231 @@ async fn verify<R: Runtime>(app: &AppHandle<R>, id: &str, flag: &Arc<AtomicU8>) 
         d.extract_total = None;
     });
     Ok(())
+}
+
+/// A file's length and when it was last written (ms since 1970): what says
+/// the file at a path is still the one that was read.
+fn file_stamp(meta: &std::fs::Metadata) -> (u64, u64) {
+    let written = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as u64);
+    (meta.len(), written)
+}
+
+/// Another file under the same name since it was read (a fresh download over
+/// it): everything read or matched of the old one goes. Going by the size
+/// alone, a good copy of the same size as a damaged one kept the damaged
+/// one's hash, and every Retry said it was not kryo.to's copy.
+fn read_anew(d: &mut Download, stamp: (u64, u64)) {
+    d.file_sha = None;
+    d.tested = false;
+    d.verified = false;
+    d.sha256 = None;
+    d.addon = None;
+    d.repair = false;
+    d.total = Some(stamp.0);
+    d.received = stamp.0;
+    d.file_stamp = Some(stamp);
+}
+
+/// The player's own archive (from_file.rs), at its turn: still there, read
+/// once for its SHA-256 (the same check a download gets), and that matched
+/// against every file kryo.to lists for the game. A match is Kryoto's copy,
+/// verified, of that build or add-on. No match: 7-Zip tests the archive
+/// itself, and it installs only at the player's word, marked not verified.
+async fn check_own_file<R: Runtime>(app: &AppHandle<R>, id: &str, flag: &Arc<AtomicU8>, client: &reqwest::Client) -> Result<(), String> {
+    let d = edit(app, id, |_| {}).ok_or("The download is gone.")?;
+    let path = PathBuf::from(&d.archive_path);
+    let Some(meta) = std::fs::metadata(&path).ok().filter(|m| m.is_file()) else {
+        return Err(format!("Your file is not at {} any more. Put it back and press Retry, or install it from where it is now.", path.display()));
+    };
+    let size = meta.len();
+    let stamp = file_stamp(&meta);
+    if d.file_stamp != Some(stamp) {
+        edit(app, id, |d| read_anew(d, stamp));
+    }
+    let d = edit(app, id, |_| {}).ok_or("The download is gone.")?;
+    if d.verified {
+        return Ok(());
+    }
+    if flag.load(Ordering::SeqCst) != RUN {
+        return Err(STOPPED.into());
+    }
+    let sha = match d.file_sha.clone() {
+        Some(sha) => sha,
+        None => {
+            set_status(app, id, Status::Verifying, None);
+            let sha = hash_archive(app, id, flag).await?;
+            edit(app, id, |d| d.file_sha = Some(sha.clone()));
+            persist(app);
+            sha
+        }
+    };
+    let slug = d.slug.clone().ok_or("Pick the game this file is for first.")?;
+    let listing = game_listing(app, client, &slug).await;
+    if let Some(found) = listing.as_ref().and_then(|json| crate::from_file::match_sha(json, &sha)) {
+        crate::logging::info("download", &format!("{id}: {} is kryo.to's file for {slug} {}", d.file_name, found.what()));
+        edit(app, id, |d| {
+            d.sha256 = Some(sha.clone());
+            d.verified = true;
+            d.hash_mismatch = false;
+            d.not_verified = false;
+            d.addon = found.addon.clone();
+            d.repair = found.repair;
+            // That build, not pinned: kryo.to's newer one is offered as an update.
+            if found.addon.is_none() {
+                d.meta.version = found.version.clone().or(d.meta.version.take());
+            }
+            d.extracted = 0;
+            d.extract_total = None;
+        });
+        persist(app);
+        return Ok(());
+    }
+    // Matched nothing: the archive answers for itself before anything is written.
+    if !d.tested {
+        set_status(app, id, Status::Verifying, None);
+        edit(app, id, |d| d.notice = Some("Testing the archive".into()));
+        emit(app, true);
+        let (progress_app, pid, stop, archive) = (app.clone(), id.to_string(), flag.clone(), path.clone());
+        #[cfg(windows)]
+        ensure_7zr(app).await;
+        let tested = tauri::async_runtime::spawn_blocking(move || {
+            crate::from_file::test_archive(
+                &archive,
+                &|done, total| {
+                    edit(&progress_app, &pid, |d| {
+                        d.extracted = done;
+                        d.extract_total = total;
+                    });
+                    emit(&progress_app, false);
+                },
+                &stop,
+            )
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        edit(app, id, |d| {
+            d.notice = None;
+            d.extracted = 0;
+            d.extract_total = None;
+        });
+        match tested {
+            Err(_) if flag.load(Ordering::SeqCst) != RUN => return Err(STOPPED.into()),
+            Err(e) => return Err(format!("{} is damaged: {e}. Nothing was installed, and your file stays where it is. Download it again.", d.file_name)),
+            Ok(by_tool) => {
+                if !by_tool {
+                    crate::logging::warn("download", &format!("{id}: no 7-Zip to test {} with; its headers were checked", d.file_name));
+                }
+                edit(app, id, |d| d.tested = true);
+                persist(app);
+            }
+        }
+    }
+    let d = edit(app, id, |_| {}).ok_or("The download is gone.")?;
+    if d.not_verified {
+        crate::logging::warn("download", &format!("{id}: installing {} for {slug}, matching no file kryo.to lists, at the player's word", d.file_name));
+        // The add-on the dialog named it, by kryo.to's name for its file or
+        // its size too: else a language pack went over its game as the game.
+        let addon = crate::from_file::addon_of(listing.as_ref(), &d.file_name, size);
+        edit(app, id, |d| {
+            d.sha256 = None;
+            // Its own name's build, if it says one: never kryo.to's current one.
+            d.meta.version = crate::from_file::version_in_name(&d.file_name);
+            if d.addon.is_none() {
+                d.addon = addon.clone();
+            }
+        });
+        return Ok(());
+    }
+    edit(app, id, |d| d.hash_mismatch = true);
+    persist(app);
+    let title = if is_placeholder(&d.meta.title, d.slug.as_deref()) { title_from_file(&d.file_name) } else { d.meta.title.clone() };
+    Err(match listing {
+        None => format!("Could not reach kryo.to to check {} against its copy. Retry once you are online, or Install anyway: it goes in marked as not verified against Kryoto's copy.", d.file_name),
+        Some(_) => format!(
+            "{} is not a copy of any file kryo.to lists for {title}: an older build, a re-pack or a changed copy. Install anyway, marked as not verified against Kryoto's copy, or pick another game for it.",
+            d.file_name
+        ),
+    })
+}
+
+/// Queue the player's own archive `path` for the game `slug`: checked and
+/// installed from where it is, as a finished download is (`check_own_file`,
+/// then `install`). `not_verified`: the player already agreed to install it
+/// if it matches nothing on kryo.to. The same file added again takes over
+/// its stopped row, and keeps what was read of it. Its download id.
+pub fn enqueue_file<R: Runtime>(app: &AppHandle<R>, path: &Path, size: u64, slug: String, title: Option<String>, not_verified: bool) -> Result<String, String> {
+    crate::required::refuse()?;
+    let state = app.state::<Downloads>();
+    let archive_path = path.to_string_lossy().into_owned();
+    let file_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let running = state.controls.lock().map(|c| c.keys().cloned().collect::<Vec<_>>()).unwrap_or_default();
+    let same = |d: &Download| d.from_file && crate::settings::same_path(&d.archive_path, &archive_path);
+    let found = state.list.lock().ok().and_then(|list| {
+        list.iter().find(|d| same(d) && !matches!(d.status, Status::Installed | Status::Canceled)).map(|d| (d.id.clone(), running.contains(&d.id)))
+    });
+    if let Some((id, true)) = found {
+        let _ = app.emit("notify", Notice::new("Already installing", "That file is already in Downloads.", None));
+        return Ok(id);
+    }
+    if let Some((id, false)) = found {
+        // Another game picked for it, or the same one again: what was read of
+        // the file stays (its hash, its test) while the file is the same one
+        // (`check_own_file`), what was said of a game goes.
+        let keep_title = title.filter(|t| !is_placeholder(t, Some(&slug)));
+        edit(app, &id, |d| {
+            if d.slug.as_deref() != Some(slug.as_str()) {
+                d.meta = CatalogMeta { title: keep_title.clone().unwrap_or_else(|| title_from_file(&d.file_name)), ..Default::default() };
+                d.addon = None;
+                d.repair = false;
+            }
+            d.slug = Some(slug.clone());
+            d.sha256 = None;
+            d.verified = false;
+            d.hash_mismatch = false;
+            d.not_verified = not_verified;
+            d.error = None;
+        });
+        persist(app);
+        requeue(app, &id)?;
+        return Ok(id);
+    }
+    let id = format!("dl-{}-file", SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0));
+    let queue_order = state.list.lock().map(|l| l.iter().map(|d| d.queue_order).max().unwrap_or(0) + 1).unwrap_or(1);
+    let ask_folder = {
+        let settings = crate::settings::load(app);
+        let installed = library::load(app).is_ok_and(|games| games.iter().any(|g| g.slug.as_deref() == Some(slug.as_str())));
+        asks_for_folder(&settings, installed)
+    };
+    let named = title.filter(|t| !is_placeholder(t, Some(&slug))).or_else(|| title_in_file_name(&file_name));
+    let item = Download {
+        id: id.clone(),
+        queue_order,
+        ask_folder,
+        from_file: true,
+        not_verified,
+        slug: Some(slug.clone()),
+        file_name,
+        archive_path,
+        total: Some(size),
+        received: size,
+        added_at: now(),
+        meta: CatalogMeta { title: named.unwrap_or(slug), ..Default::default() },
+        ..Default::default()
+    };
+    state.list.lock().map_err(|_| "download list lock poisoned")?.insert(0, item);
+    emit(app, true);
+    if let Err(e) = persist_checked(app) {
+        if let Ok(mut list) = state.list.lock() {
+            list.retain(|d| d.id != id);
+        }
+        emit(app, true);
+        return Err(format!("Could not save the download queue: {e}"));
+    }
+    let _ = app.emit("download-started", id.clone());
+    if !ask_folder {
+        start(app.clone(), id.clone());
+    }
+    Ok(id)
 }
 
 /* ── full speed behind other windows (KB-0306) ─────────────── */
@@ -3146,14 +4170,24 @@ fn waiting_order<R: Runtime>(app: &AppHandle<R>, active: Option<&str>) -> Vec<St
 
 /// Mark a stopped download queued again and start its task.
 fn requeue<R: Runtime>(app: &AppHandle<R>, id: &str) -> Result<(), String> {
+    // Resume, Retry and Move to now, from here, the phone or Remote: a
+    // version kryo.to no longer allows (required.rs) carries nothing on.
+    crate::required::refuse()?;
     if let Some(flag) = app.state::<Downloads>().controls.lock().map_err(|_| "Download controls are unavailable.")?.get(id) {
         return if flag.load(Ordering::SeqCst) == 0 { Ok(()) } else { Err("Wait for the download to stop, then try again.".into()) };
     }
+    // Worked out before `edit`, which holds the list.
+    let doomed = edit(app, id, |_| {}).and_then(|d| unshared_archive(app, &d));
     edit(app, id, |d| {
         // Retry on an archive that failed its check: that copy is thrown away
         // and the download starts over (Install anyway clears the flag first).
-        if d.hash_mismatch {
-            let _ = std::fs::remove_file(&d.archive_path);
+        // The player's own file is checked again where it is instead.
+        if d.hash_mismatch && d.from_file {
+            d.hash_mismatch = false;
+        } else if d.hash_mismatch {
+            if let Some(path) = &doomed {
+                let _ = std::fs::remove_file(path);
+            }
             d.hash_mismatch = false;
             d.received = 0;
             d.segments.clear();
@@ -3164,6 +4198,7 @@ fn requeue<R: Runtime>(app: &AppHandle<R>, id: &str) -> Result<(), String> {
         d.status = Status::Queued;
         // Resumed without an answer: the default folder.
         d.ask_folder = false;
+        d.tried_sources.clear();
     })
     .ok_or("That download is gone.")?;
     emit(app, true);
@@ -3189,7 +4224,15 @@ fn clear_leftovers(archive: Option<String>, staging: Option<String>) {
 /// Delete a folder without making anyone wait. It changes name first, so a
 /// Retry pressed straight after unpacks into a folder of its own and not into
 /// one being deleted under it.
+///
+/// Only ever an unpack's own staging folder (`.Title.installing`): the row's
+/// `staging` is read back from a file, and a damaged one must never name a
+/// player's folder (KB-0375).
 fn throw_away(dir: PathBuf) {
+    if !is_staging(&dir) {
+        crate::logging::warn("download", &format!("not deleting {}: not an unpack's staging folder", dir.display()));
+        return;
+    }
     let gone = dir.with_extension(format!("gone-{}", now()));
     let target = if std::fs::rename(&dir, &gone).is_ok() { gone } else { dir };
     std::thread::spawn(move || {
@@ -3197,10 +4240,19 @@ fn throw_away(dir: PathBuf) {
     });
 }
 
+/// An unpack's staging folder by its name: `.<name>.installing`.
+fn is_staging(dir: &Path) -> bool {
+    dir.file_name().map(|n| n.to_string_lossy().into_owned()).is_some_and(|n| n.starts_with('.') && n.ends_with(".installing") && n.len() > ".installing".len() + 1)
+}
+
 fn settle_stopped<R: Runtime>(app: &AppHandle<R>, id: &str, flag: &AtomicU8) -> Result<(), String> {
     if flag.load(Ordering::SeqCst) == CANCEL {
-        let row = edit(app, id, |d| d.received = 0);
-        let (archive, staging) = row.map(|d| (Some(d.archive_path).filter(|p| !p.is_empty()), d.staging)).unwrap_or_default();
+        let row = edit(app, id, |d| {
+            if !d.from_file {
+                d.received = 0;
+            }
+        });
+        let (archive, staging) = row.map(|d| (unshared_archive(app, &d), d.staging)).unwrap_or_default();
         edit(app, id, |d| d.staging = None);
         set_status(app, id, Status::Canceled, None);
         clear_leftovers(archive, staging);
@@ -3220,6 +4272,21 @@ fn explain_os_error(e: String) -> String {
     if e.contains("os error 5)") && e.starts_with("Installing into") {
         return format!(
             "{e}\n\nWindows would not let Kryoto write there. Usually it is antivirus holding a file it is scanning, or a folder that needs administrator rights. Wait a moment and press Retry, or pick another library folder in Settings > Storage."
+        );
+    }
+    // Linux: a second drive mounted for another user or read-only, most often
+    // one under /media or /run/media (an NTFS disk from Windows). Players saw
+    // only "Permission denied" (KB-0338).
+    if cfg!(target_os = "linux") && (e.contains("os error 13)") || e.contains("os error 30)")) {
+        let readonly = e.contains("os error 30)");
+        return format!(
+            "{e}\n\n{} Pick a folder in your home folder under Settings > Storage, or {}",
+            if readonly { "That drive is mounted read-only." } else { "Your account may not write to that folder." },
+            if readonly {
+                "mount the drive with write access (an NTFS drive Windows left in Fast Startup or hibernation opens read-only: shut Windows down fully, or turn Fast Startup off)."
+            } else {
+                "give your account that folder (for example `sudo chown -R $USER` on it), or mount the drive with your user as its owner."
+            }
         );
     }
     e
@@ -3272,11 +4339,11 @@ async fn refusal_reason(client: &reqwest::Client, url: &str) -> Option<String> {
 /// can land the mint and the download in two /24s, and the next pair in
 /// one. A link that ran out (410) is minted again straight away. `None`
 /// when nothing gets through.
-async fn fresh_link<R: Runtime>(app: &AppHandle<R>, id: &str, client: &reqwest::Client, code: u16) -> Option<reqwest::Client> {
+async fn fresh_link<R: Runtime>(app: &AppHandle<R>, id: &str, client: &reqwest::Client, code: u16, jar: &Arc<reqwest::cookie::Jar>) -> Option<reqwest::Client> {
     let d = edit(app, id, |_| {})?;
     let reason = refusal_reason(client, &d.url).await;
     if code != 410 && reason.as_deref() == Some("foreign_ip") && link_bound(&d.url) {
-        if let Some(passing) = passing_family(app, id).await {
+        if let Some(passing) = passing_family(app, id, jar).await {
             return Some(passing);
         }
     }
@@ -3288,16 +4355,89 @@ async fn fresh_link<R: Runtime>(app: &AppHandle<R>, id: &str, client: &reqwest::
         if !remint_same_file(app, id).await {
             return None;
         }
-        if let Some(passing) = passing_family(app, id).await {
+        if let Some(passing) = passing_family(app, id, jar).await {
             return Some(passing);
         }
     }
-    crate::logging::error("download", &format!("{id}: a fresh link was refused {REMINTS} times over every address family"));
+    // Why, for the reports: whether kryo.to and its download server see this
+    // PC from one network at all. Only yes or no is logged, never an address.
+    let seen = network_views(app, &d.url).await;
+    crate::logging::error("download", &format!("{id}: a fresh link was refused {REMINTS} times over every address family ({seen})"));
     None
 }
 
-/// How many fresh links a refused download asks for before the game's page opens.
+/// How many fresh links a refused download asks for before it stops.
 const REMINTS: usize = 3;
+
+/// New connections a link is tried on over one family before the next
+/// family. Some carriers (satellite lines, mobile networks behind a shared
+/// address) send each new connection out from another address of theirs,
+/// sometimes in another /24: the mint and the download then each landed
+/// somewhere else, and one try per family missed the connection that would
+/// have passed. A one-byte request each; a link that passes once has
+/// started its download, and dl.kryo.to lets that operator carry on from
+/// its other addresses (dl.kryo.to resume.ts).
+const PROBES_PER_FAMILY: usize = 3;
+
+/// What one probe of our link said.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Probe {
+    Passes,
+    Refused,
+    /// No answer over this family: it does not reach dl.kryo.to from here.
+    Unreachable,
+}
+
+/// The probes to run for a family: until one passes, at most
+/// `PROBES_PER_FAMILY`, and none more once the family cannot connect.
+fn keep_probing(results: &[Probe]) -> bool {
+    results.len() < PROBES_PER_FAMILY && !results.iter().any(|p| matches!(p, Probe::Passes | Probe::Unreachable))
+}
+
+/// Whether kryo.to and dl.kryo.to see this PC from the same network (the
+/// /24 or /64 a link is bound to), over each family this PC routes, said
+/// in words for the log. Never logs an address.
+async fn network_views<R: Runtime>(app: &AppHandle<R>, link: &str) -> String {
+    let site = crate::settings::catalog_endpoint(&crate::settings::load(app));
+    let Some(dl) = url::Url::parse(link).ok().map(|u| u.origin().ascii_serialization()) else { return "no link".into() };
+    let mut out = Vec::new();
+    for family in route_families() {
+        let seen = |base: String| async move {
+            let url = format!("{}/cdn-cgi/trace", base.trim_end_matches('/'));
+            let client = crate::net::kryoto_tls(&url, client_builder()).local_address(family_addr(family)).timeout(std::time::Duration::from_secs(10)).build().ok()?;
+            let body = client.get(&url).send().await.ok()?.text().await.ok()?;
+            body.lines().find_map(|l| l.strip_prefix("ip=")).and_then(|ip| ip.trim().parse::<std::net::IpAddr>().ok()).map(network_of)
+        };
+        let (a, b, c) = (seen(site.clone()).await, seen(site.clone()).await, seen(dl.clone()).await);
+        out.push(format!("IPv{family}: {}", network_verdict(a, b, c)));
+    }
+    out.join("; ")
+}
+
+/// The network a link is bound to: the /24 of an IPv4 address, the /64 of
+/// an IPv6 one (kryo.to lib/dl-token.ts `ipPrefix`).
+fn network_of(ip: std::net::IpAddr) -> String {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            let o = v4.octets();
+            format!("{}.{}.{}.0/24", o[0], o[1], o[2])
+        }
+        std::net::IpAddr::V6(v6) => {
+            let s = v6.segments();
+            format!("{:x}:{:x}:{:x}:{:x}::/64", s[0], s[1], s[2], s[3])
+        }
+    }
+}
+
+/// `site` twice (two connections) and `dl` once, in words.
+fn network_verdict(site: Option<String>, again: Option<String>, dl: Option<String>) -> &'static str {
+    match (site, again, dl) {
+        (Some(a), Some(b), _) if a != b => "the network changes between connections",
+        (Some(a), _, Some(c)) if a != c => "kryo.to and its download server see different networks (a VPN, proxy or split tunnel?)",
+        (Some(_), _, Some(_)) => "the same network",
+        _ => "could not tell",
+    }
+}
 
 /// The order families are asked in: the one on record first, then the
 /// others this PC has a route for.
@@ -3313,18 +4453,39 @@ fn families_to_probe(recorded: Option<u8>, routes: &[u8]) -> Vec<u8> {
 
 /// A client over the first family dl.kryo.to accepts the row's link from,
 /// recorded on the row.
-async fn passing_family<R: Runtime>(app: &AppHandle<R>, id: &str) -> Option<reqwest::Client> {
+///
+/// Built as the download's own client is (`own_client`): the same encrypted
+/// handshake, so a network that cuts dl.kryo.to by name does not cut the
+/// probe and call a good link refused, and the run's cookie jar, so the
+/// resume pass the passing probe brings is kept with the row
+/// (`keep_resume_pass`) and a reconnect later in the run is not refused.
+async fn passing_family<R: Runtime>(app: &AppHandle<R>, id: &str, jar: &Arc<reqwest::cookie::Jar>) -> Option<reqwest::Client> {
     let d = edit(app, id, |_| {})?;
     let recorded = d.family.or_else(|| link_family(&d.url).map(|a| if a.is_ipv6() { 6 } else { 4 }));
-    for family in families_to_probe(recorded, &route_families()) {
-        let Ok(client) = client_builder().cookie_store(true).local_address(family_addr(family)).build() else { continue };
-        let probe = client.get(&d.url).header(reqwest::header::RANGE, "bytes=0-0").send();
-        let passes = matches!(tokio::time::timeout(ANSWER_TIMEOUT, probe).await, Ok(Ok(res)) if res.status().is_success());
-        if passes {
-            crate::logging::info("download", &format!("{id}: the link passes over IPv{family}"));
-            edit(app, id, |d| d.family = Some(family));
-            persist(app);
-            return Some(client);
+    let (family, tries, client) = probe_families(&d.url, &families_to_probe(recorded, &route_families()), jar).await?;
+    crate::logging::info("download", &format!("{id}: the link passes over IPv{family} (try {tries})"));
+    edit(app, id, |d| d.family = Some(family));
+    persist(app);
+    Some(client)
+}
+
+/// The first family, try and client `url` passes on (`PROBES_PER_FAMILY`).
+async fn probe_families(url: &str, families: &[u8], jar: &Arc<reqwest::cookie::Jar>) -> Option<(u8, usize, reqwest::Client)> {
+    for &family in families {
+        let mut results = Vec::new();
+        while keep_probing(&results) {
+            // A new client is a new connection, maybe from another address.
+            let Ok(client) = crate::net::kryoto_tls(url, client_builder()).cookie_provider(jar.clone()).local_address(family_addr(family)).build() else { break };
+            let probe = client.get(url).header(reqwest::header::RANGE, "bytes=0-0").send();
+            let result = match tokio::time::timeout(ANSWER_TIMEOUT, probe).await {
+                Ok(Ok(res)) if res.status().is_success() => Probe::Passes,
+                Ok(Ok(_)) => Probe::Refused,
+                _ => Probe::Unreachable,
+            };
+            results.push(result);
+            if result == Probe::Passes {
+                return Some((family, results.len(), client));
+            }
         }
     }
     None
@@ -3334,14 +4495,37 @@ async fn passing_family<R: Runtime>(app: &AppHandle<R>, id: &str) -> Option<reqw
 /// to another network - the game's page in the Store, where one press on
 /// Download mints a fresh link that this row then carries on with
 /// (`unfinished_copy`). The page opening is the fix; the text explains it.
+///
+/// Until 0.3.12 a refused link always opened the page. On 0.3.11 (to
+/// 2026-11-21) 22 of the 29 installs that hit it had nobody signed in: the
+/// app could not mint a link of its own, the page minted one over the web
+/// view's way out (a proxy, a VPN, Encrypted Client Hello: 11 of the 29 also
+/// logged "kryo.to answers the Store but not this app's own requests"), the
+/// downloader was refused again, and the page opened again. Now a signed-out
+/// player is asked to sign in, which lets the app mint over its own
+/// connection, and the row goes again by itself once signed in; a signed-in
+/// one, whose app minted and was still refused three times, is told what
+/// does it. Only an expired link opens the page.
 fn refused_ours<R: Runtime>(app: &AppHandle<R>, id: &str, code: u16) -> String {
-    let text = refused_text(code, false);
-    if code == 403 {
+    let signed_in = crate::phone::session(app).is_ok_and(|s| s.signed_in());
+    if !signed_in && code != 410 {
+        crate::phone::wait_for_sign_in(app, id, true);
+    }
+    if code == 410 {
         if let Some(slug) = edit(app, id, |_| {}).and_then(|d| d.slug) {
             let _ = app.emit_to("main", "store-download-page", slug);
         }
     }
-    text
+    refused_own_text(code, signed_in)
+}
+
+/// What a refused link of ours means, for the person.
+fn refused_own_text(code: u16, signed_in: bool) -> String {
+    match (code, signed_in) {
+        (410, _) => refused_text(410, false),
+        (_, false) => REFUSED_SIGNED_OUT.into(),
+        (_, true) => "kryo.to refused the link three times: this PC reaches kryo.to and its download server from different networks (a VPN, a proxy, or a mobile or satellite line that changes address can do this). Press Retry, turn the VPN or proxy off for kryo.to, or download the game from a mirror on its page.".into(),
+    }
 }
 
 /// What a refused address means, for the person.
@@ -3351,20 +4535,21 @@ fn refused_text(code: u16, mirror: bool) -> String {
         (false, 410) => {
             "The download link expired. Press Download on the game's Store page again: it carries on from where it stopped.".into()
         }
-        (false, _) => {
-            "kryo.to refused the link - it only works on the network it was made for. The game's page is open in the Store: press Download there and this download carries on.".into()
-        }
+        (false, _) => "kryo.to refused the link. Press Retry, or Download on the game's page again: it carries on from where it stopped.".into(),
     }
 }
 
 /// Resolve a mirror download (again, with `fresh`) and build the client its
 /// file wants: the mirror's cookies, user agent and referer on every request,
-/// and no more connections than the host puts up with.
+/// and no more connections than the host puts up with. A mirror that took
+/// over from our own server (`taken_over`) is asked without its page, as
+/// when it took over: nobody asked for it, and a game may be in front.
 async fn mirror_client<R: Runtime>(
     app: &AppHandle<R>,
     id: &str,
     flag: &AtomicU8,
     fresh: bool,
+    taken_over: bool,
     connections: u32,
 ) -> Result<(reqwest::Client, u32), String> {
     let state = app.state::<Downloads>();
@@ -3375,7 +4560,11 @@ async fn mirror_client<R: Runtime>(
         Some(r) => r,
         None => {
             set_status(app, id, Status::Resolving, None);
-            let r = crate::resolvers::resolve(app, &mirror.page).await?;
+            let r = if taken_over {
+                crate::resolvers::resolve_without_page(app, &mirror.page).await?
+            } else {
+                crate::resolvers::resolve(app, &mirror.page).await?
+            };
             if flag.load(Ordering::SeqCst) != RUN {
                 return Err("Stopped while the mirror was being asked.".into());
             }
@@ -3438,6 +4627,29 @@ async fn size_by_asking(client: &reqwest::Client, url: &str) -> Option<u64> {
     client.head(url).timeout(wait).send().await.ok().filter(|r| r.status().is_success()).and_then(|r| r.content_length()).filter(|n| *n > 0)
 }
 
+/// The first chunk of an answer, waited on the way `transfer` waits on every
+/// one. `None` for an empty answer, or when the download was stopped (the
+/// caller looks at the flag).
+async fn first_chunk<S, B>(stream: &mut S, flag: &AtomicU8) -> Result<Option<B>, String>
+where
+    S: futures_util::Stream<Item = reqwest::Result<B>> + Unpin,
+{
+    let asked = Instant::now();
+    loop {
+        let next = tokio::time::timeout(STOP_POLL, stream.next()).await;
+        if flag.load(Ordering::SeqCst) != RUN {
+            return Ok(None);
+        }
+        match next {
+            Err(_) if asked.elapsed() >= STALL_TIMEOUT => return Err(format!("no data for {} s", STALL_TIMEOUT.as_secs())),
+            Err(_) => continue,
+            Ok(None) => return Ok(None),
+            Ok(Some(Ok(chunk))) => return Ok(Some(chunk)),
+            Ok(Some(Err(e))) => return Err(e.to_string()),
+        }
+    }
+}
+
 /// Move bytes on one stream. `Ok(true)` finished, `Ok(false)` paused or cancelled.
 async fn transfer<R: Runtime>(
     app: &AppHandle<R>,
@@ -3478,7 +4690,11 @@ async fn transfer<R: Runtime>(
         }
         return Err(Transfer::Restart(format!("the server has {total:?} bytes and {on_disk} are here")));
     }
-    check_status(status.as_u16())?;
+    let source = source_of(item.mirror.as_ref().map_or(item.url.as_str(), |m| m.page.as_str()));
+    let response = check_answer(response, &source).await?;
+    // Never written as the archive: a page or a message where the file should
+    // be. A host that answers ranges with a page falls back to this one stream first.
+    let response = refuse_by_type(response, &source).await?;
     let resumed = status.as_u16() == 206;
     let range = content_range_of(&response);
     let etag = etag_of(&response);
@@ -3516,13 +4732,33 @@ async fn transfer<R: Runtime>(
             .unwrap_or_else(|| format!("{}.7z", safe_name(&item.meta.title)));
         let dir = archive_dir(settings);
         std::fs::create_dir_all(&dir).map_err(|e| Transfer::Fatal(format!("Cannot write to {}: {e}", dir.display())))?;
-        path = dir.join(&name);
+        path = claim(app, id, &dir, &name);
         edit(app, id, |d| {
             d.file_name = name.clone();
-            d.archive_path = path.to_string_lossy().into_owned();
             name_from_file(d);
         });
     }
+
+    let mut stream = response.bytes_stream();
+    // The start of a fresh answer is looked at before the file on disk is
+    // touched: a page or a JSON message sent with an archive's type (or none)
+    // is never written as the archive, and must not cost a resume its bytes.
+    let first = if resumed {
+        None
+    } else {
+        match first_chunk(&mut stream, flag).await {
+            Err(e) => return Err(Transfer::Retry(e)),
+            Ok(_) if flag.load(Ordering::SeqCst) != RUN => return Ok(false),
+            Ok(Some(chunk)) => {
+                if let Some(what) = not_the_file(None, &chunk) {
+                    crate::logging::error("download", &format!("{id}: {source} refused before writing: it starts as {}", looks_like(&chunk)));
+                    return Err(refuse_answer(what, &source));
+                }
+                Some(chunk)
+            }
+            Ok(None) => None,
+        }
+    };
 
     let file = tokio::fs::OpenOptions::new()
         .create(true)
@@ -3540,7 +4776,7 @@ async fn transfer<R: Runtime>(
     // Room for the rest of the archive, and for about as much again unpacked.
     // The exact unpacked size is checked again before extracting.
     if let Some(t) = total {
-        crate::storage::check_download_room(&path_dir(&path), Path::new(&settings.library_dir), t.saturating_sub(received), t, install_size(&item), unpacks_in_place(&item), &item.meta.title)
+        crate::storage::check_download_room(&path_dir(&path), &install_parent(app, &item, settings), t.saturating_sub(received), t, install_size(&item), unpacks_in_place(&item), &item.meta.title)
             .map_err(Transfer::Fatal)?;
     }
     edit(app, id, |d| {
@@ -3554,7 +4790,13 @@ async fn transfer<R: Runtime>(
         }
     });
 
-    let mut stream = response.bytes_stream();
+    if let Some(chunk) = first {
+        file.write_all(&chunk)
+            .await
+            .map_err(|e| Transfer::Fatal(format!("Writing the download failed: {e}")))?;
+        received += chunk.len() as u64;
+        limiter.take(chunk.len() as u64).await;
+    }
     // The disk catching up in the background, on a second handle to the file,
     // so the stream never waits on it: how far it had got once it is done.
     let mut syncing: Option<tokio::task::JoinHandle<Option<u64>>> = None;
@@ -3692,12 +4934,235 @@ fn range_not_satisfiable(from: u64, expected: Option<u64>, server: Option<u64>) 
     }
 }
 
+/// Who served `url`, for the player and the reports: a mirror's name, or
+/// Kryoto's own server. Never the address itself (signed links).
+fn source_of(url: &str) -> String {
+    let parsed = url::Url::parse(url).ok();
+    let host = parsed.as_ref().and_then(|u| u.host_str().map(str::to_ascii_lowercase)).unwrap_or_default();
+    if host == "kryo.to" || host.ends_with(".kryo.to") {
+        return OWN_HOST.into();
+    }
+    // Debug builds only: the local stand-in for dl.kryo.to (`is_ours`).
+    #[cfg(debug_assertions)]
+    if let Ok(dev) = std::env::var("KRYOTO_DEV_DOWNLOAD_HOST") {
+        let port = parsed.as_ref().and_then(|u| u.port()).map(|p| format!(":{p}")).unwrap_or_default();
+        if !dev.is_empty() && format!("{host}{port}") == dev {
+            return OWN_HOST.into();
+        }
+    }
+    crate::resolvers::classify(url).map(|(_, name)| name.to_string()).unwrap_or(host)
+}
+
+/// A host answered with a web page where the file should be.
+fn web_page_sent(source: &str) -> String {
+    format!("{source} sent a web page instead of the file. {}", another_source(source))
+}
+
+/// What the player reads for our own file host (dl.kryo.to).
+const OWN_HOST: &str = "Kryoto's file host (dl.kryo.to)";
+
+/// What to do when `source` sent the wrong thing: our own host is worth a
+/// retry and then a mirror; a mirror is not, and our own copy is the way.
+fn another_source(source: &str) -> &'static str {
+    if source == OWN_HOST {
+        "Retry in a few minutes, or download it from one of the game's mirrors on its page."
+    } else {
+        "Take another mirror, or Kryoto's own copy."
+    }
+}
+
+/// What came back where the file was asked for, when it cannot be the file.
+#[derive(Debug, PartialEq)]
+enum NotTheFile {
+    /// A web page: a host's "file removed" or wait page, a network's block page.
+    Page,
+    /// A JSON message, with its `error` when it was read (dl.kryo.to's
+    /// `{"error":"storage_timeout"}`).
+    Json(Option<String>),
+}
+
+/// An answer's Content-Type, as sent.
+fn content_type(res: &reqwest::Response) -> Option<&str> {
+    res.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok())
+}
+
+/// Is a 2xx answer something other than the file? Told by its Content-Type,
+/// and by its first bytes when they are the start of the file (`head`, empty
+/// when they are not): a page or a JSON message was once written as the
+/// archive, and only the checksum at the end caught it.
+fn not_the_file(content_type: Option<&str>, head: &[u8]) -> Option<NotTheFile> {
+    let kind = content_type.unwrap_or_default().trim_start().to_ascii_lowercase();
+    let kind = kind.split(';').next().unwrap_or_default().trim();
+    if kind == "text/html" {
+        return Some(NotTheFile::Page);
+    }
+    if kind == "application/json" || kind.ends_with("+json") {
+        return Some(NotTheFile::Json(json_error(head)));
+    }
+    match looks_like(head) {
+        "a web page" => Some(NotTheFile::Page),
+        "a JSON answer" => Some(NotTheFile::Json(json_error(head))),
+        _ => None,
+    }
+}
+
+/// The `error` of a JSON message (`{"error":"storage_timeout"}`).
+fn json_error(body: &[u8]) -> Option<String> {
+    let body: serde_json::Value = serde_json::from_slice(body).ok()?;
+    body["error"].as_str().map(str::to_string)
+}
+
+/// The start of an answer that is not the file, read for its reason: a
+/// message is small, and an archive sent with the wrong type is not read whole.
+async fn small_body(mut res: reqwest::Response) -> Vec<u8> {
+    let mut body = Vec::new();
+    let read = async {
+        while body.len() < 64 * 1024 {
+            match res.chunk().await {
+                Ok(Some(chunk)) => body.extend_from_slice(&chunk),
+                _ => break,
+            }
+        }
+    };
+    let _ = tokio::time::timeout(ANSWER_TIMEOUT, read).await;
+    body
+}
+
+/// `not_the_file` by the Content-Type alone, with a JSON message's reason
+/// read from its body. `Ok` hands the answer back when it may be the file.
+async fn refuse_by_type(res: reqwest::Response, source: &str) -> Result<reqwest::Response, Transfer> {
+    match not_the_file(content_type(&res), &[]) {
+        None => Ok(res),
+        Some(NotTheFile::Json(None)) => Err(refuse_answer(NotTheFile::Json(json_error(&small_body(res).await)), source)),
+        Some(what) => Err(refuse_answer(what, source)),
+    }
+}
+
+/// What to do with an answer that is not the file. A message from our own
+/// host is the host failing for now (its storage timing out), so it is tried
+/// again like a 5xx, and its mirrors after that; a page, or a mirror's
+/// message, is not the file and will not turn into it.
+fn refuse_answer(what: NotTheFile, source: &str) -> Transfer {
+    match what {
+        NotTheFile::Page => Transfer::Fatal(web_page_sent(source)),
+        NotTheFile::Json(reason) if source == OWN_HOST => Transfer::Retry(own_host_trouble(reason.as_deref().unwrap_or("no reason given"))),
+        NotTheFile::Json(reason) => Transfer::Fatal(format!(
+            "{source} sent a message instead of the file{}. {}",
+            reason.map(|r| format!(" ({r})")).unwrap_or_default(),
+            another_source(source)
+        )),
+    }
+}
+
+/// How the player is told our own host failed, by the reason it gave. Every
+/// line starts the same (`OWN_TROUBLE`), so the retry notice can say so.
+fn own_host_trouble(reason: &str) -> String {
+    if reason.contains("timeout") {
+        format!("{OWN_TROUBLE}timed out ({reason})")
+    } else {
+        format!("{OWN_TROUBLE}had a problem ({reason})")
+    }
+}
+
+/// How `own_host_trouble` starts.
+const OWN_TROUBLE: &str = "Kryoto's file host ";
+
+/// `check_status`, and for a 5xx from our own host the reason its JSON body
+/// gives (`{"error":"storage_timeout"}`): the log said only "the server
+/// answered 503", and the player read "Connection lost".
+async fn check_answer(res: reqwest::Response, source: &str) -> Result<reqwest::Response, Transfer> {
+    let code = res.status().as_u16();
+    match check_status(code) {
+        Ok(()) => Ok(res),
+        Err(Transfer::Retry(e)) if code >= 500 && source == OWN_HOST => {
+            Err(Transfer::Retry(json_error(&small_body(res).await).map_or(e, |reason| own_host_trouble(&reason))))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// The notice while a download waits to try again.
+fn retry_notice(e: &str, wait: u64) -> String {
+    if e.starts_with(OWN_TROUBLE) {
+        format!("{e}. Trying again in {wait} s.")
+    } else {
+        format!("Connection lost. Trying again in {wait} s.")
+    }
+}
+
+/// Why a download stopped after trying again and again.
+fn kept_failing(e: &str) -> String {
+    if e.starts_with(OWN_TROUBLE) {
+        format!("{e} on every try. {}", another_source(OWN_HOST))
+    } else {
+        format!("The connection kept dropping ({e}). Resume to try again.")
+    }
+}
+
+/// The 7z signature every 7z archive starts with.
+pub(crate) const SEVEN_Z_MAGIC: [u8; 6] = [b'7', b'z', 0xBC, 0xAF, 0x27, 0x1C];
+
+/// What the first bytes of a download are, in words, for a report.
+pub(crate) fn looks_like(head: &[u8]) -> &'static str {
+    let text = String::from_utf8_lossy(&head[..head.len().min(64)]).trim_start().to_ascii_lowercase();
+    if head.starts_with(&SEVEN_Z_MAGIC) {
+        "a 7z archive"
+    } else if head.starts_with(b"PK\x03\x04") {
+        "a zip archive"
+    } else if head.starts_with(b"Rar!") {
+        "a rar archive"
+    } else if text.starts_with('<') || text.starts_with("<!doctype") {
+        "a web page"
+    } else if text.starts_with('{') {
+        "a JSON answer"
+    } else if head.iter().all(|b| *b == 0) {
+        "zeros"
+    } else {
+        "something else"
+    }
+}
+
+/// How long a 7z archive says it is, from its 32-byte start header: the
+/// header, then everything up to and including its end header. `None` when
+/// `head` is not a 7z start header.
+pub(crate) fn seven_z_length(head: &[u8]) -> Option<u64> {
+    if head.len() < 32 || !head.starts_with(&SEVEN_Z_MAGIC) {
+        return None;
+    }
+    let u64_at = |at: usize| u64::from_le_bytes(head[at..at + 8].try_into().unwrap_or([0; 8]));
+    32u64.checked_add(u64_at(12))?.checked_add(u64_at(20))
+}
+
+/// The first 32 bytes, as a probe got them, against the size the host says
+/// its file is: is this the archive, whole? `Err` names what it is instead
+/// (KB-0367: the same wrong file came down on several PCs, the reports did not
+/// say from where, and 7-Zip then said "Cannot open the file as [7z] archive").
+fn check_head(name: &str, head: &[u8], total: u64, source: &str) -> Result<(), String> {
+    let is_7z = name.to_ascii_lowercase().ends_with(".7z");
+    if !is_7z || head.len() < 32 {
+        return Ok(());
+    }
+    match seven_z_length(head) {
+        None => Err(format!("{source} sent {} instead of the game's archive. {}", looks_like(head), another_source(source))),
+        Some(len) if len > total => Err(format!(
+            "{source}'s copy of this file is cut short: {} of {}. {}",
+            crate::storage::human_size(total),
+            crate::storage::human_size(len),
+            another_source(source)
+        )),
+        Some(_) => Ok(()),
+    }
+}
+
 /// What a status code means for a download.
 fn check_status(code: u16) -> Result<(), Transfer> {
     match code {
         200 | 206 => Ok(()),
         401 | 403 | 410 => Err(Transfer::Refused(code)),
         408 | 429 => Err(Transfer::Retry(format!("the server answered {code}"))),
+        // The host took the file down (a takedown, or blocked in this country).
+        451 => Err(Transfer::Fatal("This host has taken the file down or blocks it in your country (it answered 451). Take another mirror, or Kryoto's own copy.".into())),
+        404 => Err(Transfer::Fatal("The file is not on this host any more (it answered 404). Take another mirror, or Kryoto's own copy.".into())),
         s if s >= 500 => Err(Transfer::Retry(format!("the server answered {s}"))),
         s => Err(Transfer::Fatal(format!("The download failed: the server answered {s}."))),
     }
@@ -3726,10 +5191,17 @@ async fn transfer_parallel<R: Runtime>(
     }
     let resumable = !item.segments.is_empty() && !item.archive_path.is_empty() && on_disk;
     if !resumable {
-        let probe = send(client.get(&item.url).header(reqwest::header::RANGE, "bytes=0-0"));
+        // The first 32 bytes, not one: a 7z's start header says how long the
+        // archive is, so a copy cut short or a page in its place is told
+        // before a byte is written (`check_head`).
+        let probe = send(client.get(&item.url).header(reqwest::header::RANGE, "bytes=0-31"));
         let Some(probe) = unless_stopped(flag, probe).await else { return Ok(false) };
         let probe = probe?;
-        check_status(probe.status().as_u16())?;
+        let source = source_of(item.mirror.as_ref().map_or(item.url.as_str(), |m| m.page.as_str()));
+        let probe = check_answer(probe, &source).await?;
+        // Before the one-stream fallback: a page answers a range with 200,
+        // and was then downloaded as the archive (2026-11-22, a block page).
+        let probe = refuse_by_type(probe, &source).await?;
         let total = (probe.status().as_u16() == 206).then(|| content_range_of(&probe).and_then(|r| r.total)).flatten();
         let Some(total) = total.filter(|t| *t > 0) else {
             drop(probe);
@@ -3746,11 +5218,20 @@ async fn transfer_parallel<R: Runtime>(
             .or_else(|| probe.url().path_segments().and_then(|mut s| s.next_back()).map(String::from))
             .map(|n| safe_name(&n))
             .unwrap_or_else(|| format!("{}.7z", safe_name(&item.meta.title)));
-        drop(probe);
+        let head = tokio::time::timeout(ANSWER_TIMEOUT, probe.bytes()).await.ok().and_then(Result::ok).unwrap_or_default();
+        // Any archive, not only a 7z: none starts as a page or a message.
+        if let Some(what) = not_the_file(None, &head) {
+            crate::logging::error("download", &format!("{id}: {source} refused before writing: it starts as {} ({total} bytes on offer)", looks_like(&head)));
+            return Err(refuse_answer(what, &source));
+        }
+        if let Err(why) = check_head(&name, &head, total, &source) {
+            crate::logging::error("download", &format!("{id}: {source} refused before writing: {} ({total} bytes on offer, starts as {})", why, looks_like(&head)));
+            return Err(Transfer::Fatal(why));
+        }
         let dir = archive_dir(settings);
-        crate::storage::check_download_room(&dir, Path::new(&settings.library_dir), total, total, install_size(&item), unpacks_in_place(&item), &item.meta.title).map_err(Transfer::Fatal)?;
+        crate::storage::check_download_room(&dir, &install_parent(app, &item, settings), total, total, install_size(&item), unpacks_in_place(&item), &item.meta.title).map_err(Transfer::Fatal)?;
         std::fs::create_dir_all(&dir).map_err(|e| Transfer::Fatal(format!("Cannot write to {}: {e}", dir.display())))?;
-        let path = dir.join(&name);
+        let path = claim(app, id, &dir, &name);
         crate::hatchzip::forget(&path);
         let file = std::fs::File::create(&path).map_err(|e| Transfer::Fatal(format!("Cannot write {}: {e}", path.display())))?;
         file.set_len(total).map_err(|e| Transfer::Fatal(format!("Cannot make room for {}: {e}", path.display())))?;
@@ -3758,7 +5239,6 @@ async fn transfer_parallel<R: Runtime>(
         let segments = split(total, connections);
         edit(app, id, |d| {
             d.file_name = name.clone();
-            d.archive_path = path.to_string_lossy().into_owned();
             name_from_file(d);
             d.total = Some(total);
             d.received = 0;
@@ -3836,6 +5316,8 @@ async fn transfer_parallel<R: Runtime>(
     let mut meter = SpeedMeter::new(Instant::now(), last_sum);
     let mut last_checkpoint = Instant::now();
     let mut saving: Option<tokio::task::JoinHandle<()>> = None;
+    // How long the last save took, in ms (`checkpoint_gap`).
+    let save_took = Arc::new(AtomicU64::new(0));
     let mut slow = SlowWatch::new(Instant::now());
     let mut crawled = false;
     let whole: u64 = segments.iter().map(Segment::len).sum::<u64>() + segments.first().map_or(0, |s| s.start);
@@ -3882,11 +5364,14 @@ async fn transfer_parallel<R: Runtime>(
         // disk while every connection is still writing into it, and on a hard
         // disk that flush held the writes up for seconds at a time. A crash
         // now costs at most this much downloading again.
-        if last_checkpoint.elapsed() >= CHECKPOINT_EVERY && saving.as_ref().is_none_or(|t| t.is_finished()) {
-            let (app, id, path, progress) = (app.clone(), id.to_string(), path.clone(), progress.clone());
+        let took = std::time::Duration::from_millis(save_took.load(Ordering::SeqCst));
+        if last_checkpoint.elapsed() >= checkpoint_gap(took) && saving.as_ref().is_none_or(|t| t.is_finished()) {
+            let (app, id, path, progress, save_took) = (app.clone(), id.to_string(), path.clone(), progress.clone(), save_took.clone());
             // A failed one only means the next save covers this stretch too.
             saving = Some(tokio::spawn(async move {
+                let started = Instant::now();
                 let _ = checkpoint(&app, &id, &path, &progress).await;
+                save_took.store(started.elapsed().as_millis() as u64, Ordering::SeqCst);
             }));
             last_checkpoint = Instant::now();
         }
@@ -3976,6 +5461,20 @@ async fn transfer_parallel<R: Runtime>(
 
 /// How often a ranged download saves how far it has got (`checkpoint`).
 const CHECKPOINT_EVERY: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// The time from one save to the next: `CHECKPOINT_EVERY`, or ten times what
+/// the last save took when that is longer.
+///
+/// A save puts everything the system still holds of the archive on the disk.
+/// On a fast line into a hard disk that is gigabytes every 15 s, the flush
+/// takes longer than the gap, the disk does nothing else meanwhile, every
+/// connection waits on its writes, and the speed fell to 0 B/s and shot back
+/// up again, round and round (KB-0117: "from 150 MB/s to 0 and back"). Spaced
+/// by what the disk needs, a save holds the download up a tenth of the time
+/// at most; a crash then costs a little more downloading again.
+fn checkpoint_gap(last_took: std::time::Duration) -> std::time::Duration {
+    CHECKPOINT_EVERY.max(last_took * 10)
+}
 /// The longest Pause waits for the disk before saying Paused.
 const STOP_SAVE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
@@ -3988,6 +5487,143 @@ fn archive_dir(settings: &crate::settings::Settings) -> PathBuf {
     }
 }
 
+/// Another row still needs the file at `path`: one not finished, the player's
+/// own file, an installed game's kept archive (Get the files back reads it),
+/// or a cancelled one whose task (`running`) has not let go of it yet. Two
+/// mirrors of one release send the same file name, and a second row used to
+/// write over the first's archive, and its Cancel deleted the other's.
+fn archive_shared(list: &[Download], running: &[String], id: &str, path: &str) -> bool {
+    !path.is_empty()
+        && list.iter().any(|d| {
+            d.id != id
+                && crate::settings::same_path(&d.archive_path, path)
+                && match d.status {
+                    _ if d.from_file => true,
+                    Status::Canceled => running.contains(&d.id),
+                    Status::Installed => Path::new(&d.archive_path).is_file(),
+                    _ => true,
+                }
+        })
+}
+
+/// The archives earlier installs of the game left, that row `id` (just
+/// installed as `game_id`) replaces: another installed row of the game's own
+/// (not an add-on) for the same file (`file_name`, the name before `claim`
+/// numbered it), with an archive of Kryoto's that is not this row's and that
+/// no other row still holds. An older build's archive under another name is
+/// the player's to keep, as before. Pure, for the tests.
+fn superseded_archives(list: &[Download], running: &[String], id: &str, game_id: &str) -> Vec<String> {
+    let Some(this) = list.iter().find(|d| d.id == id && d.addon.is_none() && d.addon_release.is_none() && !d.file_name.is_empty()) else { return Vec::new() };
+    let old = |d: &Download| {
+        d.id != id
+            && d.status == Status::Installed
+            && d.game_id.as_deref() == Some(game_id)
+            && d.addon.is_none()
+            && d.addon_release.is_none()
+            && !d.repair
+            && d.file_name.eq_ignore_ascii_case(&this.file_name)
+    };
+    // Rows outside the replaced ones that could still hold a file.
+    let others: Vec<Download> = list.iter().filter(|d| !old(d)).cloned().collect();
+    let mut paths: Vec<String> = Vec::new();
+    for path in list.iter().filter(|d| old(d)).filter_map(own_archive) {
+        if !crate::settings::same_path(&path, &this.archive_path) && !archive_shared(&others, running, id, &path) && !paths.iter().any(|p| crate::settings::same_path(p, &path)) {
+            paths.push(path);
+        }
+    }
+    paths
+}
+
+/// The rows with a task behind them. Read before the list is locked, never
+/// while it is.
+fn running_ids<R: Runtime>(app: &AppHandle<R>) -> Vec<String> {
+    app.state::<Downloads>().controls.lock().map(|c| c.keys().cloned().collect()).unwrap_or_default()
+}
+
+fn held_elsewhere<R: Runtime>(app: &AppHandle<R>, id: &str, path: &str) -> bool {
+    let running = running_ids(app);
+    app.state::<Downloads>().list.lock().is_ok_and(|list| archive_shared(&list, &running, id, path))
+}
+
+/// `name` with ` (n)` before its extension; a split archive's volume number
+/// stays last (`Game (2).7z.001`).
+fn numbered_name(name: &str, n: usize) -> String {
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((rest, volume)) if !volume.is_empty() && volume.bytes().all(|b| b.is_ascii_digit()) => match rest.rsplit_once('.') {
+            Some((stem, kind)) if !stem.is_empty() => (stem, format!(".{kind}.{volume}")),
+            _ => (rest, format!(".{volume}")),
+        },
+        Some((stem, ext)) if !stem.is_empty() => (stem, format!(".{ext}")),
+        _ => (name, String::new()),
+    };
+    format!("{stem} ({n}){ext}")
+}
+
+/// Where this row's archive goes: `name` in `dir`, else `name (2)`, `name (3)`
+/// ... when another row holds it. A row keeps the numbered path it already
+/// has, so starting over does not leave its old file behind.
+fn claim_archive_path(list: &[Download], running: &[String], id: &str, dir: &Path, name: &str) -> PathBuf {
+    let own = list.iter().find(|d| d.id == id).map(|d| d.archive_path.as_str()).unwrap_or_default();
+    let mut free = None;
+    for n in 1..=list.len() + 1 {
+        let path = dir.join(if n == 1 { name.to_string() } else { numbered_name(name, n) });
+        let text = path.to_string_lossy();
+        if archive_shared(list, running, id, &text) {
+            continue;
+        }
+        if crate::settings::same_path(own, &text) {
+            return path;
+        }
+        free.get_or_insert(path);
+    }
+    free.unwrap_or_else(|| dir.join(name))
+}
+
+/// `claim_archive_path`, written to the row under the same lock, so two
+/// downloads starting together never pick the same file.
+fn claim<R: Runtime>(app: &AppHandle<R>, id: &str, dir: &Path, name: &str) -> PathBuf {
+    let running = running_ids(app);
+    let state = app.state::<Downloads>();
+    let Ok(mut list) = state.list.lock() else { return dir.join(name) };
+    let path = claim_archive_path(&list, &running, id, dir, name);
+    if let Some(d) = list.iter_mut().find(|d| d.id == id) {
+        d.archive_path = path.to_string_lossy().into_owned();
+    }
+    path
+}
+
+/// The folder a download installs into: an update goes where the game already
+/// is (whichever library folder that is, under whatever its folder is called)
+/// so saves stay with it, and so does one kept outside the library folders
+/// (it used to land in the default folder as a second copy, with the old one
+/// and its saves left behind); a new game into the library folder.
+fn install_dest(games: &[LibraryGame], settings: &crate::settings::Settings, item: &Download, title: &str) -> PathBuf {
+    let folders = crate::settings::all_folders(settings);
+    item.slug
+        .as_ref()
+        .and_then(|slug| games.iter().find(|g| g.slug.as_deref() == Some(slug.as_str())))
+        .filter(|g| g.launcher.is_none())
+        .and_then(|g| crate::storage::game_folder(&folders, g).or_else(|| crate::storage::outside_root(games, &folders, g).ok()))
+        // Those are canonical, \\?\D:\..., which a .bat cannot start from and
+        // Properties would show.
+        .map(|dir| dunce::simplified(&dir).to_path_buf())
+        .unwrap_or_else(|| Path::new(&settings.library_dir).join(plain_name(title, item.slug.as_deref())))
+}
+
+#[cfg(test)]
+pub(crate) fn install_dest_for_tests(games: &[LibraryGame], settings: &crate::settings::Settings, item: &Download, title: &str) -> PathBuf {
+    install_dest(games, settings, item, title)
+}
+
+/// The folder whose drive the game lands on (`install_dest`'s parent), for
+/// the room checks before a download. They measured the default library
+/// folder, so the update of a game on a second drive (a laptop's D:) was
+/// refused for room on C: it was never going to use (KB-0319).
+fn install_parent<R: Runtime>(app: &AppHandle<R>, item: &Download, settings: &crate::settings::Settings) -> PathBuf {
+    let games = library::load(app).unwrap_or_default();
+    install_dest(&games, settings, item, &item.meta.title).parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from(&settings.library_dir))
+}
+
 /// How big the game is once installed, when kryo.to lists it for the build
 /// this row downloads (another build picked on the page may differ).
 fn install_size(d: &Download) -> Option<u64> {
@@ -3996,8 +5632,44 @@ fn install_size(d: &Download) -> Option<u64> {
 
 /// Whether this download's archive can be unpacked in place (HatchZip), so the
 /// drive needs room for the game, not for the game and its archive side by side.
+/// Never the player's own file: unpacking in place eats the archive.
 fn unpacks_in_place(d: &Download) -> bool {
-    crate::hatchzip::supported() && !d.unpack_whole
+    crate::hatchzip::supported() && !d.from_file && !d.unpack_whole && !d.slug.as_deref().is_some_and(unpacks_whole)
+}
+
+/// Games HatchZip could not unpack on this PC after it had eaten part of the
+/// archive (out of memory, an entry it refuses). Kept beside the queue, so a
+/// new download of the same game, not only a Retry of the same row, unpacks
+/// the usual way: on 2026-11-20 one PC downloaded Red Dead Redemption 2
+/// (117 GB) twice in two hours, and HatchZip ran out of memory both times.
+static WHOLE: Mutex<Option<std::collections::BTreeSet<String>>> = Mutex::new(None);
+
+fn whole_file() -> Option<PathBuf> {
+    WHOLE_FILE.get().cloned()
+}
+
+static WHOLE_FILE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// The remembered games, read once from `unpack-whole.json`.
+fn with_whole<T>(f: impl FnOnce(&mut std::collections::BTreeSet<String>) -> T) -> T {
+    let mut held = WHOLE.lock().unwrap_or_else(|e| e.into_inner());
+    let set = held.get_or_insert_with(|| {
+        whole_file().and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    });
+    f(set)
+}
+
+/// Whether the game `slug` is unpacked the usual way on this PC.
+fn unpacks_whole(slug: &str) -> bool {
+    with_whole(|set| set.contains(slug))
+}
+
+/// Remember that the game `slug` is unpacked the usual way from now on.
+fn remember_whole(slug: &str) {
+    let json = with_whole(|set| set.insert(slug.to_string()).then(|| serde_json::to_vec(&*set).unwrap_or_default()));
+    if let (Some(json), Some(file)) = (json, whole_file()) {
+        let _ = std::fs::write(file, json);
+    }
 }
 
 /// The folder a file is in.
@@ -4079,7 +5751,11 @@ async fn fetch_range(
             Unsatisfiable::Retry(why) => Err(Transfer::Retry(why)),
         };
     }
-    check_status(res.status().as_u16())?;
+    let source = source_of(url);
+    let res = check_answer(res, &source).await?;
+    // Never written into the archive: a page or a message where the bytes
+    // should be. By its type only: a range's first bytes can be anything.
+    let res = refuse_by_type(res, &source).await?;
     if res.status().as_u16() != 206 {
         return Err(Transfer::NoRanges);
     }
@@ -4170,9 +5846,6 @@ async fn install<R: Runtime>(app: &AppHandle<R>, id: &str, settings: &crate::set
     } else {
         item.meta.title.clone()
     };
-    // An update goes where the game already is - whichever library folder
-    // that is, under whatever its folder is called - so saves stay with it.
-    let folders = crate::settings::all_folders(settings);
     let games = library::load(app).unwrap_or_default();
     let existing = item.slug.as_ref().and_then(|slug| games.iter().find(|g| g.slug.as_deref() == Some(slug.as_str())).cloned());
     // A running game's files are in use: the merge would stop halfway through,
@@ -4188,16 +5861,10 @@ async fn install<R: Runtime>(app: &AppHandle<R>, id: &str, settings: &crate::set
         .as_ref()
         .filter(|_| !settings.update_backup_dir.trim().is_empty())
         .map(|_| (PathBuf::from(settings.update_backup_dir.trim()), crate::game_update::data_dir(app)));
-    // One kept outside the library folders too: it used to land in the default
-    // folder as a second copy, with the old one and its saves left behind.
-    let dest = existing
-        .as_ref()
-        .filter(|g| g.launcher.is_none())
-        .and_then(|g| crate::storage::game_folder(&folders, &g.install_dir).or_else(|| crate::storage::outside_root(&games, &folders, g).ok()))
-        // Those are canonical, \\?\D:\..., which a .bat cannot start from and
-        // Properties would show.
-        .map(|dir| dunce::simplified(&dir).to_path_buf())
-        .unwrap_or_else(|| Path::new(&settings.library_dir).join(plain_name(&title, item.slug.as_deref())));
+    let dest = install_dest(&games, settings, &item, &title);
+    // Over an installed game: nothing else changes its folder meanwhile, a
+    // Move, Uninstall or add-on included, until it is saved (dropped below).
+    let busy = existing.as_ref().map(|g| crate::busy::enter(&g.id, "being updated")).transpose()?;
     // An old repair backup must never restore files over a newer release.
     // Keep the same lock as the fixer through installation and library saving.
     // The achievements switch is Kryoto's own, not a choice made in Repair:
@@ -4253,7 +5920,7 @@ async fn install<R: Runtime>(app: &AppHandle<R>, id: &str, settings: &crate::set
     // and eating it would free none: that drive never unpacks in place.
     let same_drive = crate::storage::same_drive(&path_dir(&archive), &parent);
     let short = same_drive && program.is_none() && unpacked.is_some_and(|size| crate::storage::check_room(&parent, size + archive_len, &title).is_err());
-    let unpack_whole = edit(app, id, |_| {}).is_some_and(|d| d.unpack_whole);
+    let unpack_whole = edit(app, id, |_| {}).is_some_and(|d| !unpacks_in_place(&d));
     let in_place = same_drive && program.is_none() && !unpack_whole && (settings.extract_in_place || short) && (settings.delete_archives || short);
     let hatchzip = if in_place || crate::hatchzip::resumes(&archive) { crate::hatchzip::ensure(app).await } else { None };
     if hatchzip.is_none() {
@@ -4278,7 +5945,16 @@ async fn install<R: Runtime>(app: &AppHandle<R>, id: &str, settings: &crate::set
     let room_needed = unpacked.map(|size| size + if same_drive { archive_len } else { 0 }).unwrap_or(archive_len * 2);
     let (title_clone, parent_clone) = (title.clone(), parent.clone());
     let (journal_slug, to_version) = (item.slug.clone().unwrap_or_default(), item.meta.version.clone());
-    let damaged = tauri::async_runtime::spawn_blocking(move || -> Result<(Vec<String>, Option<crate::game_update::Journal>), String> {
+    // The add-ons on the game, and the folder their files are relative to: an
+    // update that ships one of those files makes it the new build's (below).
+    let addons = existing.as_ref().filter(|g| !g.addons.is_empty()).map(|g| (crate::addons::game_root(app, g), g.addons.clone()));
+    let addons_c = addons.clone();
+    let shipped = move |staging: &Path, dest: &Path| addons_c.as_ref().map(|(root, list)| crate::addons::shipped(list, root, staging, dest)).unwrap_or_default();
+    // What the unpack reported damaged, the update's journal, every file the
+    // unpack wrote (relative to the folder it went into), and the add-on files
+    // it wrote over.
+    type Unpacked = (Vec<String>, Option<crate::game_update::Journal>, Vec<String>, Vec<String>);
+    let damaged = tauri::async_runtime::spawn_blocking(move || -> Result<Unpacked, String> {
         let (title, parent) = (title_clone, parent_clone);
         // An unpack HatchZip left half done carries on from where it got to;
         // what it had already written is part of that.
@@ -4295,9 +5971,10 @@ async fn install<R: Runtime>(app: &AppHandle<R>, id: &str, settings: &crate::set
                 use std::os::unix::fs::PermissionsExt;
                 let _ = std::fs::set_permissions(&placed, std::fs::Permissions::from_mode(0o755));
             }
+            let over_addons = shipped(&staging_clone, &dest_clone);
             move_tree(&staging_clone, &dest_clone).map_err(|e| format!("Installing into {} failed: {e}", dest_clone.display()))?;
             let _ = std::fs::remove_dir_all(&staging_clone);
-            return Ok((Vec::new(), None));
+            return Ok((Vec::new(), None, vec![safe_name(&name)], over_addons));
         }
         let progress = |done: u64, total: Option<u64>| {
             edit(&progress_app, &progress_id, |d| {
@@ -4309,7 +5986,7 @@ async fn install<R: Runtime>(app: &AppHandle<R>, id: &str, settings: &crate::set
         let unpacked = match hatchzip.as_deref() {
             Some(tool) => match extract_in_place(tool, &archive, &staging_clone, &parent, &title, room_needed, unpacked, resuming, &progress, &stop) {
                 // No gain (a solid 7z): 7-Zip, with the room check it skipped.
-                Ok(None) => crate::storage::check_room(&parent, unpacked.unwrap_or(archive_len), &title)
+                Ok(None) => crate::storage::check_room_beside(&parent, unpacked.unwrap_or(archive_len), archive_len, &title)
                     .and_then(|()| extract_until(&archive, &staging_clone, &progress, &stop)),
                 Ok(Some(())) => Ok(Vec::new()),
                 Err(e) => Err(e),
@@ -4324,8 +6001,11 @@ async fn install<R: Runtime>(app: &AppHandle<R>, id: &str, settings: &crate::set
             // Pause or Cancel that asked for it. A failed unpack starts over too.
             throw_away(staging_clone.clone());
         }
-        if unpacked.as_ref().is_err_and(|e| e == HATCHZIP_MEMORY) {
+        if unpacked.as_ref().is_err_and(|e| unpack_whole_after(e)) {
             edit(&progress_app, &progress_id, |d| d.unpack_whole = true);
+            if !journal_slug.is_empty() {
+                remember_whole(&journal_slug);
+            }
         }
         if unpacked.as_ref().is_err_and(|e| e == STOPPED) {
             return Err(STOPPED.into());
@@ -4352,6 +6032,8 @@ async fn install<R: Runtime>(app: &AppHandle<R>, id: &str, settings: &crate::set
             }
             None => None,
         };
+        let staged = staged_files(&top);
+        let over_addons = shipped(&top, &dest_clone);
         if let Err(e) = move_tree(&top, &dest_clone) {
             return Err(match journal {
                 Some(mut j) => match crate::game_update::restore(&mut j) {
@@ -4362,11 +6044,11 @@ async fn install<R: Runtime>(app: &AppHandle<R>, id: &str, settings: &crate::set
             });
         }
         let _ = std::fs::remove_dir_all(&staging_clone);
-        Ok((damaged, journal))
+        Ok((damaged, journal, staged, over_addons))
     })
     .await
     .map_err(|e| e.to_string())??;
-    let (damaged, journal) = damaged;
+    let (damaged, journal, staged, over_addons) = damaged;
     let warning = damage_warning(&damaged, item.verified);
     if let Some(w) = &warning {
         crate::logging::error("install", &format!("{title}: {w}"));
@@ -4381,35 +6063,26 @@ async fn install<R: Runtime>(app: &AppHandle<R>, id: &str, settings: &crate::set
     // so the game's page can bring them back.
     let lost: Vec<(String, u64)> = if Path::new(&item.archive_path).is_file() { crate::antivirus::unpack_losses(Path::new(&item.archive_path), &dest) } else { Vec::new() }
         .into_iter()
-        .filter_map(|(rel, size)| Some((dest.join(&rel).strip_prefix(&root).ok()?.to_string_lossy().replace('\\', "/"), size)))
+        .filter_map(|(rel, size)| Some((from_root(&dest, &root, &rel)?, size)))
         .collect();
-    let game = library::upsert_installed(
-        app,
-        LibraryGame {
-            title: title.clone(),
-            slug: item.slug.clone(),
-            cover: item.meta.cover.clone(),
-            hero: item.meta.hero.clone(),
-            logo: item.meta.logo.clone(),
-            header: item.meta.header.clone(),
-            install_dir: root.to_string_lossy().into_owned(),
-            executable,
-            default_args: item.meta.default_args.clone(),
-            entries: item.meta.entries.clone(),
-            source: item.meta.source.clone(),
-            version: item.meta.version.clone(),
-            // What the archive was, so a replaced upload reads as an update.
-            build_sha: item.sha256.clone().filter(|_| item.verified),
-            // An older build keeps itself; the current one follows updates.
-            pinned_version: item.release.clone(),
-            short: item.meta.short.clone(),
-            developer: item.meta.developer.clone(),
-            nsfw: item.meta.nsfw,
-            steam_branch: item.meta.steam_branch.clone(),
-            vr: item.meta.vr.clone(),
-            ..Default::default()
-        },
-    )?;
+    // What the unpack wrote, from the game's root: all the release record
+    // lists, never what the folder already held (saves, mods, the player's own files).
+    let staged: Vec<String> = staged.iter().filter_map(|rel| from_root(&dest, &root, rel)).collect();
+    let game = library::upsert_installed(app, installed_entry(&item, &title, &root, executable))?;
+    // Files the update wrote over an add-on's are the new build's: Undo must
+    // neither delete them nor put the old build's originals back over them.
+    // Said on every update, even of none of them, so Go back to the previous
+    // build only gives back what this update took (`addons::take_back`).
+    if addons.is_some() {
+        let _ = library::update(app, |games| {
+            if let Some(g) = games.iter_mut().find(|g| g.id == game.id) {
+                crate::addons::let_go(&mut g.addons, &over_addons, journal.as_ref().map(|j| j.dir.as_str()));
+            }
+            Ok(())
+        });
+    }
+    // kryo.to lists no icon: Steam's, for the Library's list.
+    library::fill_icons(app);
     // Only now, with the library saying so, is the update done; until here a
     // crash leaves the journal at "applying" and the next start rolls it back.
     if let Some(mut j) = journal {
@@ -4417,8 +6090,19 @@ async fn install<R: Runtime>(app: &AppHandle<R>, id: &str, settings: &crate::set
         let _ = j.save();
         crate::game_update::drop_previous(&j);
     }
-    if settings.delete_archives {
-        let _ = std::fs::remove_file(&item.archive_path);
+    if let Some(path) = unshared_archive(app, &item).filter(|_| settings.delete_archives) {
+        let _ = std::fs::remove_file(path);
+    }
+    // The archive an earlier install of this game kept (archive deletion
+    // off) is replaced by this one: a second download of the same file gets
+    // a name of its own (`claim`), and the old one was left on the disk with
+    // nothing to use it. Only once this install is in place.
+    let running = running_ids(app);
+    let replaced = app.state::<Downloads>().list.lock().map(|list| superseded_archives(&list, &running, id, &game.id)).unwrap_or_default();
+    for path in replaced {
+        crate::logging::info("install", &format!("{title}: removing the archive this install replaced, {path}"));
+        let _ = std::fs::remove_file(&path);
+        crate::hatchzip::forget(Path::new(&path));
     }
     // Its art on disk now, so the Library shows it with no connection.
     crate::art::prefetch(app, [&game.cover, &game.hero, &game.logo, &game.header].into_iter().flatten().cloned().collect());
@@ -4431,7 +6115,7 @@ async fn install<R: Runtime>(app: &AppHandle<R>, id: &str, settings: &crate::set
     set_status(app, id, Status::Installed, None);
     // What Kryoto's release put here, so a later community update can tell
     // what its updater changed from what anything else did (community_offer.rs).
-    crate::community_offer::record_release(&game, &lost);
+    crate::community_offer::record_release(&game, &staged, &lost);
     crate::antivirus::after_install(app, &game.id, &title, &root, &lost, item.added_at);
     if let Some(slug) = &game.slug {
         crate::antivirus::restored(slug);
@@ -4439,6 +6123,7 @@ async fn install<R: Runtime>(app: &AppHandle<R>, id: &str, settings: &crate::set
     let _ = app.emit("library-changed", ());
     // Installed and saved: the folder is free for Repair again.
     drop(repair_lock);
+    drop(busy);
     if achievements_back {
         let (app, id) = (app.clone(), game.id.clone());
         tauri::async_runtime::spawn(crate::achievements::turn_back_on(app, id));
@@ -4448,6 +6133,12 @@ async fn install<R: Runtime>(app: &AppHandle<R>, id: &str, settings: &crate::set
         let _ = app.emit(
             "notify",
             match &warning {
+                None if item.from_file => Notice::new(
+                    &format!("{title} is ready to play"),
+                    if item.verified { "Installed from your file, which matches Kryoto's copy. Your file stays where it is." } else { "Installed from your file, not verified against Kryoto's copy. Your file stays where it is." },
+                    Some(game.id),
+                )
+                .sound("ready"),
                 None => Notice::new(&format!("{title} is ready to play"), "Installed and added to your library.", Some(game.id)).sound("ready"),
                 Some(_) => Notice::new(
                     &format!("{title} is installed, with a warning"),
@@ -4459,6 +6150,38 @@ async fn install<R: Runtime>(app: &AppHandle<R>, id: &str, settings: &crate::set
         );
     }
     Ok(())
+}
+
+/// The library entry an install writes (and with it the folder's own record,
+/// `.kryoto-game.json`): what the download was, which build, and whether it
+/// is Kryoto's copy. Pure, for the tests.
+pub(crate) fn installed_entry(item: &Download, title: &str, root: &Path, executable: String) -> LibraryGame {
+    LibraryGame {
+        title: title.to_string(),
+        slug: item.slug.clone(),
+        cover: item.meta.cover.clone(),
+        hero: item.meta.hero.clone(),
+        logo: item.meta.logo.clone(),
+        header: item.meta.header.clone(),
+        install_dir: root.to_string_lossy().into_owned(),
+        executable,
+        default_args: item.meta.default_args.clone(),
+        entries: item.meta.entries.clone(),
+        source: item.meta.source.clone(),
+        version: item.meta.version.clone(),
+        // What the archive was, so a replaced upload reads as an update.
+        build_sha: item.sha256.clone().filter(|_| item.verified),
+        // The player's own file that matched nothing kryo.to lists.
+        unverified: item.from_file && !item.verified,
+        // An older build keeps itself; the current one follows updates.
+        pinned_version: item.release.clone(),
+        short: item.meta.short.clone(),
+        developer: item.meta.developer.clone(),
+        nsfw: item.meta.nsfw,
+        steam_branch: item.meta.steam_branch.clone(),
+        vr: item.meta.vr.clone(),
+        ..Default::default()
+    }
 }
 
 /// Unpack in place with HatchZip (hatchzip.rs). `Ok(None)` when its check
@@ -4494,11 +6217,46 @@ fn extract_in_place(
                 format!("The archive is damaged and could not be unpacked ({}). Retry downloads it again.", first_line(&text))
             }
             Failure::Password => "The archive wants a password, which Kryoto does not have. Report the release on its kryo.to page.".into(),
+            // Every run that got further was carried on already (hatchzip.rs
+            // `extract`): this one freed nothing, so the drive really is full.
+            Failure::Other(text) if hatchzip::stopped_for_space(&text) => {
+                format!("The drive filled up while unpacking {title} ({}). Free some space on it, then press Retry: it carries on from where it stopped.", first_line(&text).trim_start_matches("not enough disk space to continue:").trim().trim_end_matches('.'))
+            }
             Failure::Other(text) => format!("HatchZip could not unpack it: {}. Press Retry to carry on from where it stopped.", first_line(&text)),
         }
     };
+    // Unreadable as it stands: a fresh copy, unpacked with 7-Zip, which
+    // carries on past a damaged file and says which (KB-0338).
+    let unreadable = |text: &str| -> String {
+        hatchzip::forget(archive);
+        let _ = std::fs::remove_file(archive);
+        let _ = std::fs::remove_dir_all(staging);
+        crate::logging::warn("hatchzip", &format!("{title}: {}; the archive goes and the next try unpacks with 7-Zip", first_line(text)));
+        HATCHZIP_UNREADABLE.into()
+    };
+    // A block too big for the memory free: 7-Zip, before anything is eaten
+    // (hatchzip.rs "Memory").
+    if !resuming && !hatchzip::fits_in_memory(archive) {
+        return Ok(None);
+    }
     if !resuming {
-        let plan = hatchzip::check(tool, archive, hatchzip::KEEP_FREE).map_err(explain)?;
+        let plan = match hatchzip::check(tool, archive, hatchzip::KEEP_FREE) {
+            Ok(plan) => plan,
+            // HatchZip refuses an entry of this archive before changing
+            // anything: Forza Horizon 6 ships `forzahorizon6.exe:4`, an NTFS
+            // stream of the exe, which it reads as a path leaving the folder.
+            // Its `check` says so already, and that answer went to the player
+            // as "HatchZip could not unpack it ... Press Retry", which asked
+            // the same check again (KB-0338: 5 installs on 0.3.11, one 15
+            // times). 7-Zip unpacks such a stream onto its file, inside the
+            // folder; the archive is whole, so it takes over now.
+            Err(Failure::Other(text) | Failure::Damaged(text)) if hatchzip::refused(&text) || hatchzip::out_of_memory(&text) => {
+                hatchzip::forget(archive);
+                crate::logging::warn("hatchzip", &format!("{title}: {}; 7-Zip instead (archive whole: true)", first_line(&text)));
+                return Ok(None);
+            }
+            Err(f) => return Err(explain(f)),
+        };
         if !plan.gains() {
             crate::logging::info("hatchzip", &format!("{title}: no gain unpacking in place (solid archive); 7-Zip instead"));
             return Ok(None);
@@ -4507,14 +6265,35 @@ fn extract_in_place(
     }
     std::fs::create_dir_all(staging).map_err(|e| format!("Cannot create {}: {e}", staging.display()))?;
     let whole = std::fs::metadata(archive).map(|m| m.len()).ok();
-    match hatchzip::extract(tool, archive, staging, hatchzip::KEEP_FREE, unpacked, progress, stop) {
+    match hatchzip::extract(tool, archive, staging, hatchzip::KEEP_FREE, unpacked, progress, stop, false) {
         Ok(()) => Ok(Some(())),
         // HatchZip could not get the memory a block's dictionary needs
         // (KB-0264, Baldur's Gate 3). 7-Zip unpacks one block at a time and
         // can: it takes over while the archive is still whole.
-        Err(Failure::Other(text)) if hatchzip::out_of_memory(&text) => {
-            hatchzip::forget(archive);
+        // Or it will not unpack an entry of this archive here at all (KB-0338).
+        Err(Failure::Other(text)) if hatchzip::out_of_memory(&text) || hatchzip::refused(&text) => {
             let untouched = !resuming && whole.is_some() && std::fs::metadata(archive).map(|m| m.len()).ok() == whole;
+            // Out of memory with part of the archive eaten: what is left can
+            // only be unpacked by HatchZip, and the other way is the whole
+            // download again (117 GB for Red Dead Redemption 2, 2026-11-20).
+            // The same command carries on from its saved place, now one
+            // block at a time as 7-Zip would (hatchzip.rs "Memory"): one
+            // dictionary in memory instead of one per core.
+            if !untouched && hatchzip::out_of_memory(&text) && hatchzip::resumes(archive) && stop.load(Ordering::SeqCst) == RUN {
+                crate::logging::warn("hatchzip", &format!("{title}: {}; carrying on one block at a time", first_line(&text)));
+                match hatchzip::extract(tool, archive, staging, hatchzip::KEEP_FREE, unpacked, progress, stop, true) {
+                    Ok(()) => return Ok(Some(())),
+                    // Out of memory even so: only a fresh copy is left, below.
+                    Err(Failure::Other(again)) if hatchzip::out_of_memory(&again) || hatchzip::refused(&again) => {}
+                    Err(Failure::Other(again)) if hatchzip::unreadable(&again) => return Err(unreadable(&again)),
+                    // Paused, quit, or the drive full: the archive, its place
+                    // and what is unpacked all stay, so Resume or Retry
+                    // carries on. Thrown away, the whole game was downloaded
+                    // again (117 GB for Red Dead Redemption 2).
+                    Err(f) => return Err(explain(f)),
+                }
+            }
+            hatchzip::forget(archive);
             crate::logging::warn("hatchzip", &format!("{title}: {}; 7-Zip instead (archive whole: {untouched})", first_line(&text)));
             if untouched {
                 let _ = std::fs::remove_dir_all(staging);
@@ -4522,15 +6301,29 @@ fn extract_in_place(
             }
             // Partly eaten already: only a fresh copy can be unpacked now.
             let _ = std::fs::remove_file(archive);
-            Err(HATCHZIP_MEMORY.into())
+            Err(if hatchzip::refused(&text) { HATCHZIP_REFUSED } else { HATCHZIP_MEMORY }.into())
         }
+        Err(Failure::Other(text)) if hatchzip::unreadable(&text) => Err(unreadable(&text)),
         Err(f) => Err(explain(f)),
     }
 }
 
 /// An unpack in place that ran out of memory after it had eaten part of the
 /// archive. The row then never unpacks in place again (`unpack_whole`).
-const HATCHZIP_MEMORY: &str = "Unpacking in place needed more memory than this PC could give, so this game is unpacked with 7-Zip instead. Retry downloads it again.";
+///
+/// "Memory" alone was read as disk space: a player with 500 GB free asked why
+/// it said the laptop had no room, and what 7-Zip is (KB-0329, 2026-11-20).
+/// So it says RAM, says it is not the disk, and says what 7-Zip is.
+const HATCHZIP_MEMORY: &str = "Unpacking while freeing space as it goes ran out of RAM on this PC (working memory, not disk space) after it had used up part of the download. Retry downloads the game again and unpacks it the usual way, with 7-Zip (the standard unpacker), which needs room for the download and the game at the same time.";
+/// The same for an archive HatchZip will not unpack here (`hatchzip::refused`).
+const HATCHZIP_REFUSED: &str = "Unpacking while freeing space as it goes cannot handle a file in this game. Retry downloads the game again and unpacks it the usual way, with 7-Zip (the standard unpacker), which needs room for the download and the game at the same time.";
+/// An archive that cannot be read as it is (`hatchzip::unreadable`).
+const HATCHZIP_UNREADABLE: &str = "The download could not be read to the end, so it was deleted. Retry downloads it again and unpacks it with 7-Zip (the standard unpacker).";
+
+/// The unpack failures after which this row unpacks with 7-Zip from then on.
+fn unpack_whole_after(error: &str) -> bool {
+    [HATCHZIP_MEMORY, HATCHZIP_REFUSED, HATCHZIP_UNREADABLE].contains(&error)
+}
 
 fn first_line(text: &str) -> String {
     let line = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("no details");
@@ -4580,6 +6373,24 @@ pub(crate) fn single_child_dir(dir: &Path) -> Option<PathBuf> {
         [only] if only.path().is_dir() => Some(only.path()),
         _ => None,
     }
+}
+
+/// Every file an unpack wrote under `top`, `/`-separated: what is merged into
+/// the game's folder, and all of it the release record may list.
+fn staged_files(top: &Path) -> Vec<String> {
+    walkdir::WalkDir::new(top)
+        .follow_links(false)
+        .into_iter()
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_file())
+        .filter_map(|e| Some(e.path().strip_prefix(top).ok()?.to_string_lossy().replace('\\', "/")))
+        .collect()
+}
+
+/// `rel`, a path in the folder the install went into, as a path in the
+/// game's root, `/`-separated; None when it is outside the root.
+fn from_root(dest: &Path, root: &Path, rel: &str) -> Option<String> {
+    Some(dest.join(rel).strip_prefix(root).ok()?.to_string_lossy().replace('\\', "/"))
 }
 
 /// Move everything under `from` into `to`, replacing files that are there and
@@ -4691,7 +6502,7 @@ fn needs_newer_7zip(tried: &[String]) -> String {
 /// Where 7-Zip's console might be: an installed 7-Zip, then the standalone
 /// `7zr.exe` this client keeps (which reads only .7z), or on Linux whatever
 /// the distribution calls it. Missing ones are skipped when they fail to start.
-fn seven_zip_tools(is_7z: bool) -> Vec<PathBuf> {
+pub(crate) fn seven_zip_tools(is_7z: bool) -> Vec<PathBuf> {
     #[cfg(windows)]
     let list = {
         let mut list: Vec<PathBuf> = ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"]
@@ -4728,9 +6539,43 @@ pub fn seven_zip_percent(line: &str) -> Option<u64> {
     line[..digits].parse().ok().filter(|p| *p <= 100)
 }
 
+/// Just `names` (as the archive itself lists them) out of a kept archive into
+/// `dest`, with the same 7-Zip an install uses: "Get the files back" in
+/// release_files.rs. `Ok(false)` when there is no 7-Zip on this PC. A solid
+/// archive is read up to the last file asked for, so its progress is honest.
+pub fn extract_named(archive: &Path, dest: &Path, names: &[String], progress: &dyn Fn(u64, Option<u64>), stop: &AtomicU8) -> Result<bool, String> {
+    std::fs::create_dir_all(dest).map_err(|e| format!("Cannot create {}: {e}", dest.display()))?;
+    let list = dest.with_extension("names");
+    std::fs::write(&list, names.join("\n")).map_err(|e| e.to_string())?;
+    let is_7z = archive.extension().is_some_and(|e| e.eq_ignore_ascii_case("7z"));
+    let mut errors = Vec::new();
+    for tool in seven_zip_tools(is_7z) {
+        match run_7zip(&tool, archive, dest, Some(&list), progress, stop) {
+            None => continue,
+            Some(Ok(_)) => {
+                let _ = std::fs::remove_file(&list);
+                return Ok(true);
+            }
+            Some(Err(e)) => errors.push(e),
+        }
+    }
+    let _ = std::fs::remove_file(&list);
+    if errors.is_empty() {
+        Ok(false)
+    } else {
+        Err(errors.join("; "))
+    }
+}
+
 /// Unpack with 7-Zip's console, following its progress. `None` when the tool
 /// is not there; otherwise what it reported damaged, or why it failed.
 fn extract_with_7zip(tool: &Path, archive: &Path, dest: &Path, progress: &dyn Fn(u64, Option<u64>), stop: &AtomicU8) -> Option<Result<Vec<String>, String>> {
+    run_7zip(tool, archive, dest, None, progress, stop)
+}
+
+/// `extract_with_7zip`, or with `names` (a list file, one of the archive's
+/// own names per line, taken as written) only those files.
+fn run_7zip(tool: &Path, archive: &Path, dest: &Path, names: Option<&Path>, progress: &dyn Fn(u64, Option<u64>), stop: &AtomicU8) -> Option<Result<Vec<String>, String>> {
     use std::io::Read;
     // The bar counts unpacked bytes when the archive says how many there are
     // (a .7z's headers do), and the archive's own size otherwise.
@@ -4738,6 +6583,10 @@ fn extract_with_7zip(tool: &Path, archive: &Path, dest: &Path, progress: &dyn Fn
     let mut cmd = std::process::Command::new(tool);
     // -bso0: no listing. -bsp1: progress on stdout. -bse2: errors on stderr.
     cmd.arg("x").arg("-y").arg("-bso0").arg("-bsp1").arg("-bse2").arg(format!("-o{}", dest.display())).arg(archive);
+    if let Some(list) = names {
+        // -spd: no wildcards in the names; the list is UTF-8.
+        cmd.arg("-spd").arg("-scsUTF-8").arg(format!("@{}", list.display()));
+    }
     cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
     // Inside the AppImage, never hand 7-Zip the AppImage's own library paths (KB-0311).
     crate::launch::clean_appimage_env(&mut cmd);
@@ -4816,7 +6665,7 @@ fn extract_with_7zip(tool: &Path, archive: &Path, dest: &Path, progress: &dyn Fn
 /// libarchive (Windows' tar.exe, bsdtar): `Game.pck: 7-Zip bad CRC 0x... should
 /// be 0x...` then `Error exit delayed from previous errors.` 7-Zip: `ERROR: CRC
 /// Failed : Game.pck` or `ERROR: Data Error : Game.pck`, plus its summary lines.
-fn damaged_files(stderr: &str) -> Option<Vec<String>> {
+pub(crate) fn damaged_files(stderr: &str) -> Option<Vec<String>> {
     let mut damaged = Vec::new();
     for line in stderr.lines().map(str::trim).filter(|l| !l.is_empty()) {
         let lower = line.to_ascii_lowercase();
@@ -4910,7 +6759,7 @@ pub(crate) async fn ensure_7zr<R: Runtime>(app: &AppHandle<R>) {
     }
     let _ = std::fs::create_dir_all(&dir);
     let fetched = async {
-        let res = reqwest::Client::builder()
+        let res = crate::net::builder()
             .user_agent(concat!("KryotoDesktop/", env!("CARGO_PKG_VERSION")))
             .timeout(std::time::Duration::from_secs(60))
             .build()
@@ -5033,14 +6882,17 @@ pub fn locate(dest: &Path, wanted: &str) -> (PathBuf, String) {
     (root, exe)
 }
 
-/// Files Play can start.
+/// Files Play can start. Kryoto's own folders are left out: what they hold
+/// are backups, not the game. Repair keeps the packed exe it took SteamStub
+/// off in `.kryoto-orig`, which would otherwise be offered in Properties, and
+/// could be taken for the release's exe and the game rooted inside it.
 pub(crate) fn find_exes(dir: &Path, depth: usize) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let Ok(read) = std::fs::read_dir(dir) else { return out };
     for entry in read.flatten() {
         let path = entry.path();
         if path.is_dir() {
-            if depth > 0 {
+            if depth > 0 && !entry.file_name().to_string_lossy().starts_with(".kryoto") {
                 out.extend(find_exes(&path, depth - 1));
             }
         } else if path.extension().is_some_and(|e| ["exe", "bat", "cmd", "sh"].iter().any(|x| e.eq_ignore_ascii_case(x))) {
@@ -5096,10 +6948,16 @@ pub fn download_pause(app: AppHandle, state: State<'_, Downloads>, id: String) {
         stop_resolving(&app, &id);
         // A waiting one stops at once instead of at its next check.
         state.turn.notify_waiters();
-    } else if edit(&app, &id, |_| {}).is_some_and(|d| matches!(d.status, Status::Queued | Status::Resolving | Status::Downloading)) {
+    } else if edit(&app, &id, |_| {}).is_some_and(|d| pauses_without_worker(d.status)) {
         // Nothing running behind the row, so nothing would ever say it stopped.
         set_status(&app, &id, Status::Paused, None);
     }
+}
+
+/// Pause on a row with nothing running behind it marks it Paused only if it
+/// was on its way. One that is unpacking, failed or finished keeps its status.
+fn pauses_without_worker(status: Status) -> bool {
+    matches!(status, Status::Queued | Status::Resolving | Status::Downloading)
 }
 
 /// A download stopped while its mirror's page was open: close the page.
@@ -5119,6 +6977,8 @@ pub fn download_resume(app: AppHandle, id: String) -> Result<(), String> {
 /// or replaced archive is what the check is there to catch.
 #[tauri::command]
 pub fn download_install_anyway(app: AppHandle, id: String) -> Result<(), String> {
+    // Before the row is marked as checked: refused, it still asks once updated.
+    crate::required::refuse()?;
     let d = edit(&app, &id, |_| {}).ok_or("That download is gone.")?;
     if d.status != Status::Failed || !d.hash_mismatch || !Path::new(&d.archive_path).is_file() {
         return Err("There is no unchecked archive to install. Retry to download it again.".into());
@@ -5126,7 +6986,14 @@ pub fn download_install_anyway(app: AppHandle, id: String) -> Result<(), String>
     crate::logging::warn("download", &format!("{id}: installing {} without a matching checksum, at the player's word", d.file_name));
     edit(&app, &id, |d| {
         d.hash_mismatch = false;
-        d.verified = true;
+        // The player's own file goes in marked as not verified, never as
+        // the copy it did not match.
+        if d.from_file {
+            d.not_verified = true;
+            d.sha256 = None;
+        } else {
+            d.verified = true;
+        }
     });
     persist(&app);
     requeue(&app, &id)
@@ -5203,10 +7070,12 @@ pub fn download_cancel(app: AppHandle, state: State<'_, Downloads>, id: String) 
     // Not running (paused or failed): tidy up here, the files in the background.
     let (archive, staging) = edit(&app, &id, |_| {})
         .filter(|d| d.status != Status::Installed)
-        .map(|d| (Some(d.archive_path).filter(|p| !p.is_empty()), d.staging))
+        .map(|d| (unshared_archive(&app, &d), d.staging))
         .unwrap_or_default();
     edit(&app, &id, |d| {
-        d.received = 0;
+        if !d.from_file {
+            d.received = 0;
+        }
         d.staging = None;
     });
     set_status(&app, &id, Status::Canceled, None);
@@ -5230,6 +7099,19 @@ pub fn download_remove(app: AppHandle, state: State<'_, Downloads>, id: String) 
 mod tests {
     use super::*;
 
+    /// Pause from the phone or kryo.to goes through `download_pause` too: a
+    /// row merging an update stays Extracting, so Play still waits for it,
+    /// and a failed one keeps Install anyway.
+    #[test]
+    fn pause_without_a_worker_only_stops_a_row_on_its_way() {
+        for status in [Status::Queued, Status::Resolving, Status::Downloading] {
+            assert!(pauses_without_worker(status), "{status:?}");
+        }
+        for status in [Status::Extracting, Status::Verifying, Status::Failed, Status::Canceled, Status::Paused, Status::Installed] {
+            assert!(!pauses_without_worker(status), "{status:?}");
+        }
+    }
+
     #[test]
     fn asks_where_only_with_two_folders_and_a_new_game() {
         let mut s = crate::settings::Settings { library_dir: "C:/Games".into(), ..Default::default() };
@@ -5242,6 +7124,22 @@ mod tests {
         s.library_folders = vec!["D:/Games".into()];
         s.ask_install_folder = false;
         assert!(!asks_for_folder(&s, false), "always the default");
+    }
+
+    /// A version kryo.to no longer allows (required.rs) starts no download,
+    /// whoever asks: the phone and Remote too.
+    #[test]
+    fn a_blocked_version_starts_no_download() {
+        let src = include_str!("downloads.rs");
+        for (item, then) in [
+            ("pub fn enqueue_collection<", "list.insert("),
+            // Resume, Retry, Move to now, a sign-in's retry.
+            ("fn requeue<", "edit(app, id"),
+            ("pub fn download_install_anyway(", "d.hash_mismatch = false"),
+            ("pub fn download_pick_folder(", "edit(&app, &id"),
+        ] {
+            assert!(crate::required::refuses_before(src, item, then), "{item} must refuse first");
+        }
     }
 
     /// A failed row from last week still says the build kryo.to served then.
@@ -5488,10 +7386,17 @@ mod tests {
         std::fs::write(new.join("Game.exe"), b"new").unwrap();
         std::fs::write(new.join("Data/level.bin"), b"L").unwrap();
         let top = single_child_dir(&d.join("staging")).unwrap();
+        // What the update wrote, for its install record: never the save.
+        let mut staged = staged_files(&top);
+        staged.sort();
+        assert_eq!(staged, ["Data/level.bin", "Game.exe"]);
         move_tree(&top, &old).unwrap();
         assert_eq!(std::fs::read(old.join("Game.exe")).unwrap(), b"new");
         assert_eq!(std::fs::read(old.join("save.dat")).unwrap(), b"mine", "saves stay");
         assert!(old.join("Data/level.bin").is_file());
+        // From a root a level down, files beside it are not the game's.
+        assert_eq!(from_root(&old, &old.join("Data"), "Data/level.bin").as_deref(), Some("level.bin"));
+        assert_eq!(from_root(&old, &old.join("Data"), "Game.exe"), None);
         let _ = std::fs::remove_dir_all(d);
     }
 
@@ -5698,11 +7603,440 @@ mod tests {
         assert_eq!(family_addr(4), std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED));
     }
 
+    /// KB-0072 on carrier lines (Starlink, mobile): each new connection can
+    /// leave from another address, so a link refused on one connection may
+    /// pass on the next. A server that refuses the first two connections as
+    /// dl.kryo.to does (`foreign_ip`) and lets the third through: the link is
+    /// found on the third try, and that try's resume pass lands in the run's
+    /// jar. One probe per family (0.3.11) gave up after the first.
+    #[test]
+    fn a_link_refused_on_one_connection_is_tried_on_new_ones() {
+        use reqwest::cookie::CookieStore;
+        use std::sync::atomic::AtomicUsize;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+        let connections = Arc::new(AtomicUsize::new(0));
+        let url = rt.block_on({
+            let connections = connections.clone();
+            async move {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let addr = listener.local_addr().unwrap();
+                tokio::spawn(async move {
+                    loop {
+                        let Ok((mut sock, _)) = listener.accept().await else { return };
+                        let n = connections.fetch_add(1, Ordering::SeqCst);
+                        tokio::spawn(async move {
+                            let mut req = [0u8; 4096];
+                            let _ = sock.read(&mut req).await;
+                            let answer: &[u8] = if n < 2 {
+                                b"HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: 22\r\nConnection: close\r\n\r\n{\"error\":\"foreign_ip\"}"
+                            } else {
+                                b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-0/10\r\nSet-Cookie: kr_resume=pass; Path=/d/t\r\nContent-Length: 1\r\nConnection: close\r\n\r\nx"
+                            };
+                            let _ = sock.write_all(answer).await;
+                        });
+                    }
+                });
+                format!("http://{addr}/d/t")
+            }
+        });
+        let jar = Arc::new(reqwest::cookie::Jar::default());
+        let found = rt.block_on(probe_families(&url, &[4], &jar));
+        let (family, tries, _) = found.expect("the third connection passes");
+        assert_eq!((family, tries), (4, 3));
+        assert_eq!(connections.load(Ordering::SeqCst), 3, "one new connection per try");
+        let kept = jar.cookies(&url::Url::parse(&url).unwrap()).map(|h| h.to_str().unwrap_or_default().to_string());
+        assert_eq!(kept.as_deref(), Some("kr_resume=pass"), "the pass is in the run's jar for keep_resume_pass");
+        // Refused on every connection: three tries, then the next family.
+        assert!(keep_probing(&[Probe::Refused, Probe::Refused]));
+        assert!(!keep_probing(&[Probe::Refused, Probe::Refused, Probe::Refused]));
+        // No answer at all over a family: no more tries over it.
+        assert!(!keep_probing(&[Probe::Unreachable]));
+    }
+
+    /// KB-0367: a page, or a copy cut short, is told from the first 32 bytes
+    /// and the size on offer, before anything is written, and named by host.
+    #[test]
+    fn a_body_that_is_not_the_archive_is_refused_by_name() {
+        // A 7z start header saying 32 + 100 + 20 bytes.
+        let mut head = SEVEN_Z_MAGIC.to_vec();
+        head.extend_from_slice(&[0, 4, 0, 0, 0, 0]);
+        head.extend_from_slice(&100u64.to_le_bytes());
+        head.extend_from_slice(&20u64.to_le_bytes());
+        head.extend_from_slice(&[0; 4]);
+        assert_eq!(seven_z_length(&head), Some(152));
+        assert!(check_head("Game - Kryoto.7z", &head, 152, "Mocha").is_ok());
+        let short = check_head("Game - Kryoto.7z", &head, 140, "Mocha").unwrap_err();
+        assert!(short.starts_with("Mocha's copy of this file is cut short"), "{short}");
+        let page = b"<!DOCTYPE html><html><head><title>File removed</title>".to_vec();
+        let wrong = check_head("Game - Kryoto.7z", &page, 5_000, "VikingFile").unwrap_err();
+        assert!(wrong.starts_with("VikingFile sent a web page"), "{wrong}");
+        assert_eq!(looks_like(&[0u8; 32]), "zeros");
+        // Not a 7z by name: nothing to read in its head.
+        assert!(check_head("Game.zip", &page, 5_000, "Pixeldrain").is_ok());
+        assert_eq!(source_of("https://dl.kryo.to/d/abc.sig"), OWN_HOST);
+        // Our own host is named, and offered a retry and the mirrors; a
+        // mirror is told to take another one, or our own copy.
+        assert!(web_page_sent(OWN_HOST).starts_with("Kryoto's file host (dl.kryo.to) sent a web page"));
+        assert!(web_page_sent(OWN_HOST).contains("one of the game's mirrors"));
+        assert!(!web_page_sent(OWN_HOST).contains("Kryoto's own copy"));
+        assert!(web_page_sent("VikingFile").ends_with("Take another mirror, or Kryoto's own copy."));
+    }
+
+    /// A page or a JSON message where the file should be is told by its type,
+    /// or by its first bytes when it came with an archive's type or none.
+    #[test]
+    fn a_page_or_a_message_is_not_the_file() {
+        let timeout = br#"{"error":"storage_timeout"}"#;
+        let mut seven_z = SEVEN_Z_MAGIC.to_vec();
+        seven_z.extend_from_slice(&[0; 26]);
+        assert_eq!(not_the_file(Some("text/html; charset=utf-8"), &[]), Some(NotTheFile::Page));
+        assert_eq!(not_the_file(Some(" Text/HTML"), &[]), Some(NotTheFile::Page));
+        assert_eq!(not_the_file(Some("application/json"), &[]), Some(NotTheFile::Json(None)));
+        assert_eq!(not_the_file(Some("application/problem+json; charset=utf-8"), timeout), Some(NotTheFile::Json(Some("storage_timeout".into()))));
+        // A 200 sent as an archive, or with no type, that starts as a message.
+        assert_eq!(not_the_file(Some("application/octet-stream"), timeout), Some(NotTheFile::Json(Some("storage_timeout".into()))));
+        assert_eq!(not_the_file(None, b"  {\"oops\": 1}"), Some(NotTheFile::Json(None)));
+        assert_eq!(not_the_file(None, b"<!DOCTYPE html><html>"), Some(NotTheFile::Page));
+        // The file itself, and a range from the middle of it (no head to read).
+        assert_eq!(not_the_file(Some("application/x-7z-compressed"), &seven_z), None);
+        assert_eq!(not_the_file(Some("application/octet-stream"), b"PK\x03\x04rest"), None);
+        assert_eq!(not_the_file(Some("application/octet-stream"), &[]), None);
+        assert_eq!(not_the_file(None, &[]), None);
+        assert_eq!(json_error(timeout).as_deref(), Some("storage_timeout"));
+        assert_eq!(json_error(b"{\"error\":"), None);
+    }
+
+    /// dl.kryo.to's `{"error":"storage_timeout"}` (report 4): our own host
+    /// failing is tried again, and then its mirrors, in words that say so;
+    /// a mirror's message is final, as its page is.
+    #[test]
+    fn our_host_timing_out_is_said_and_tried_again() {
+        let ours = refuse_answer(NotTheFile::Json(Some("storage_timeout".into())), OWN_HOST);
+        assert!(matches!(&ours, Transfer::Retry(e) if e == "Kryoto's file host timed out (storage_timeout)"));
+        assert!(matches!(refuse_answer(NotTheFile::Json(None), OWN_HOST), Transfer::Retry(e) if e == "Kryoto's file host had a problem (no reason given)"));
+        let mirror = refuse_answer(NotTheFile::Json(Some("not_found".into())), "Pixeldrain");
+        assert!(matches!(&mirror, Transfer::Fatal(e) if e == "Pixeldrain sent a message instead of the file (not_found). Take another mirror, or Kryoto's own copy."));
+        assert!(matches!(refuse_answer(NotTheFile::Json(None), "Pixeldrain"), Transfer::Fatal(e) if e.starts_with("Pixeldrain sent a message instead of the file. ")));
+        assert!(matches!(refuse_answer(NotTheFile::Page, OWN_HOST), Transfer::Fatal(e) if e == web_page_sent(OWN_HOST)));
+        assert_eq!(own_host_trouble("internal"), "Kryoto's file host had a problem (internal)");
+
+        let timed_out = own_host_trouble("storage_timeout");
+        assert_eq!(retry_notice(&timed_out, 8), "Kryoto's file host timed out (storage_timeout). Trying again in 8 s.");
+        assert_eq!(retry_notice("the server answered 503", 8), "Connection lost. Trying again in 8 s.");
+        assert_eq!(
+            kept_failing(&timed_out),
+            "Kryoto's file host timed out (storage_timeout) on every try. Retry in a few minutes, or download it from one of the game's mirrors on its page."
+        );
+        assert_eq!(kept_failing("timed out"), "The connection kept dropping (timed out). Resume to try again.");
+    }
+
+    /// Plan 05: a finished or cancelled row drops its ranges; one that can
+    /// still resume keeps them. Cancel pressed on a running row is not tidied
+    /// up yet (bytes still counted): its ranges stay until it is.
+    #[test]
+    fn only_rows_that_can_resume_keep_their_ranges() {
+        for (status, received, kept) in [
+            (Status::Installed, 1 << 30, false),
+            (Status::Canceled, 0, false),
+            (Status::Canceled, 1 << 20, true),
+            (Status::Failed, 1 << 20, true),
+            (Status::Paused, 1 << 20, true),
+            (Status::Downloading, 1 << 20, true),
+        ] {
+            let mut d = Download { status, received, segments: split(1 << 30, 4), ..Default::default() };
+            forget_ranges(&mut d);
+            assert_eq!(!d.segments.is_empty(), kept, "{status:?} with {received} received");
+        }
+    }
+
+    /// Our host failing on its very first answer leaves no size and nothing
+    /// on disk: a mirror can still start the download from zero, at the size
+    /// kryo.to lists, never at whatever size the mirror has.
+    #[test]
+    fn a_mirror_takes_over_from_zero_when_nothing_came() {
+        assert_eq!(takeover_size(Some(5_000), 1_000, Some(9)), Ok(5_000));
+        assert_eq!(takeover_size(Some(5_000), 0, None), Ok(5_000));
+        assert_eq!(takeover_size(None, 0, Some(4_000)), Ok(4_000));
+        assert!(takeover_size(None, 0, None).is_err());
+        assert!(takeover_size(None, 1_000, Some(4_000)).is_err());
+    }
+
+    /// The size a mirror must match from zero: the build's file of this name,
+    /// else its only file. Two files and none of this name say nothing.
+    #[test]
+    fn the_listed_size_is_the_builds_file() {
+        let listing = serde_json::json!({ "releases": [
+            { "version": "1.1", "primary": true, "hashes": [
+                { "name": "Game - Kryoto.7z", "sha256": "a".repeat(64), "bytes": 300u64 },
+                { "name": "Game - Kryoto.part2.rar", "sha256": "b".repeat(64), "bytes": 100u64 },
+            ] },
+            { "version": "1.0", "hashes": [{ "name": "Old.7z", "sha256": "c".repeat(64), "bytes": 200u64 }] },
+        ] });
+        assert_eq!(listed_size(&listing, None, Some("Game - Kryoto.7z")), Some(300));
+        assert_eq!(listed_size(&listing, None, Some("other.7z")), None);
+        assert_eq!(listed_size(&listing, None, None), None);
+        assert_eq!(listed_size(&listing, Some("1.0"), Some("renamed.7z")), Some(200));
+        assert_eq!(listed_size(&serde_json::json!({}), None, Some("Game - Kryoto.7z")), None);
+    }
+
+    /// KB-0117: the mirrors that can carry on a download our server keeps
+    /// cutting are the ones listed for its build, that Kryoto downloads from.
+    #[test]
+    fn the_mirrors_of_the_build_are_the_ones_asked_to_take_over() {
+        let listing = serde_json::json!({ "releases": [
+            { "version": "1.1", "primary": true, "links": [
+                { "url": "/api/download/v/9" },
+                { "url": "https://pixeldrain.com/u/abc" },
+                { "url": "https://example.com/file" },
+            ] },
+            { "version": "1.0", "links": [{ "url": "https://pixeldrain.com/u/old" }] },
+        ] });
+        assert_eq!(mirror_pages(&listing, None), ["https://pixeldrain.com/u/abc"]);
+        assert_eq!(mirror_pages(&listing, Some("1.0")), ["https://pixeldrain.com/u/old"]);
+        assert!(mirror_pages(&serde_json::json!({}), None).is_empty());
+    }
+
+    /// Suggestion #110: our own copy is one of the sources a failed mirror can
+    /// hand on to, unless the build has none (archived: mirrors only).
+    #[test]
+    fn the_build_has_our_copy_unless_it_is_archived() {
+        let listing = serde_json::json!({ "releases": [
+            { "version": "1.1", "primary": true, "links": [{ "url": "/api/download/v/9" }, { "url": "https://gofile.io/d/x" }] },
+            { "version": "1.0", "archived": true, "links": [{ "url": "/api/download/v/8" }] },
+            { "version": "0.9", "links": [{ "url": "https://pixeldrain.com/u/old" }] },
+        ] });
+        assert!(has_own_copy(&listing, None));
+        assert!(!has_own_copy(&listing, Some("1.0")));
+        assert!(!has_own_copy(&listing, Some("0.9")));
+        assert!(!has_own_copy(&serde_json::json!({}), None));
+    }
+
+    /// Suggestion #110: a failed mirror goes on to the next source in the
+    /// player's order that the build has, then our own copy; never back to
+    /// one that failed, and nowhere when no order is set (as before).
+    #[test]
+    fn a_failed_mirror_hands_on_down_the_players_order() {
+        let order: Vec<String> = ["Gofile", "Pixeldrain", "kryoto", "VikingFile"].map(String::from).into();
+        let has = ["Pixeldrain", "Gofile", "VikingFile"];
+        let next = |failed: &str, has: &[&str], ours: bool, tried: &[&str]| {
+            let tried: Vec<String> = tried.iter().map(|t| t.to_string()).collect();
+            next_source(&order, failed, has, ours, &tried)
+        };
+        assert_eq!(next("Gofile", &has, true, &["Gofile"]).as_deref(), Some("Pixeldrain"));
+        assert_eq!(next("Pixeldrain", &has, true, &["Gofile", "Pixeldrain"]).as_deref(), Some("kryoto"));
+        // A host the build lacks is passed over; the name's case does not matter.
+        assert_eq!(next("gofile", &["Gofile", "VikingFile"], true, &[]).as_deref(), Some("kryoto"));
+        // No copy of ours (an archived build): the mirror after it.
+        assert_eq!(next("Pixeldrain", &has, false, &["Pixeldrain"]).as_deref(), Some("VikingFile"));
+        // The last one in the order failed: our copy, as the fallback.
+        assert_eq!(next("VikingFile", &has, true, &["Gofile", "VikingFile"]).as_deref(), Some("kryoto"));
+        // A host picked by hand that the order leaves out: from the top.
+        assert_eq!(next("Buzzheavier", &has, true, &[]).as_deref(), Some("Gofile"));
+        // Our copy cut the download and a mirror took over (it counts as
+        // failed then), and that mirror failed too: the next mirror, never
+        // our copy again, so a row cannot go round the two for ever.
+        assert_eq!(next("Gofile", &has, true, &["kryoto", "Gofile"]).as_deref(), Some("Pixeldrain"));
+        assert_eq!(next("VikingFile", &has, true, &["kryoto", "Gofile", "Pixeldrain", "VikingFile"]), None);
+        // Everything tried: the failure stands.
+        assert_eq!(next("VikingFile", &has, false, &["VikingFile"]), None);
+        assert_eq!(next_source(&[], "Gofile", &has, true, &[]), None);
+    }
+
+    /// A row handed on goes only to a mirror that opens no page: a page
+    /// host's check window would pop up over whatever the player is doing.
+    #[test]
+    fn a_failed_mirror_is_handed_on_only_to_hosts_that_open_no_page() {
+        let pages = ["https://1fichier.com/?abc", "https://pixeldrain.com/u/abcd1234", "https://mega.nz/file/abc", "https://filez.stream/Ab12Cd34#AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "https://gofile.io/d/dc1V9W"]
+            .map(String::from)
+            .to_vec();
+        let hosts: Vec<String> = hand_on_pages(pages).into_iter().map(|(h, _)| h).collect();
+        assert_eq!(hosts, ["Pixeldrain", "Gofile"]);
+        let order: Vec<String> = ["1fichier", "Pixeldrain", "Gofile"].map(String::from).into();
+        let has: Vec<&str> = hosts.iter().map(String::as_str).collect();
+        // 1fichier is first in the order, but wants its page: never the next one.
+        assert_eq!(next_source(&order, "Buzzheavier", &has, false, &[]).as_deref(), Some("Pixeldrain"));
+    }
+
+    /// Suggestion #110: when our own server keeps cutting a download, the
+    /// mirrors are asked in the player's order, and never one that failed.
+    #[test]
+    fn our_copy_is_carried_on_from_mirrors_in_the_players_order() {
+        let pages = || ["https://pixeldrain.com/u/a", "https://buzzheavier.com/b", "https://gofile.io/d/c"].map(String::from).to_vec();
+        let order: Vec<String> = ["kryoto", "Gofile", "Pixeldrain"].map(String::from).into();
+        assert_eq!(pages_in_order(pages(), &order, &[]), ["https://gofile.io/d/c", "https://pixeldrain.com/u/a", "https://buzzheavier.com/b"]);
+        assert_eq!(pages_in_order(pages(), &order, &["gofile".into()]), ["https://pixeldrain.com/u/a", "https://buzzheavier.com/b"]);
+        // No order: kryo.to's, as before.
+        assert_eq!(pages_in_order(pages(), &[], &["kryoto".into()]), pages());
+    }
+
+    /// Suggestion #110: a mirror's failure is handed on when its copy is gone
+    /// for good, or when none of the file is here yet. Part of a file is never
+    /// thrown away for a timeout or a refusal that a Retry may get past.
+    #[test]
+    fn only_a_failing_source_is_handed_on() {
+        let fatal = |code| match check_status(code) {
+            Err(Transfer::Fatal(e)) => e,
+            _ => String::new(),
+        };
+        let filez_refused = "filez.stream refused the download twice (it answered 403). Its check is tied to the network that passed it: press Retry, or take another mirror.";
+        for gone in [fatal(404), fatal(451), web_page_sent("VikingFile"), check_head("x.7z", &[0u8; 32], 10, "Gofile").unwrap_err(), "The file is gone from filez.stream. Take another mirror.".into()] {
+            assert!(worth_handing_on(&gone, false, 30 << 30), "{gone}");
+        }
+        // KB-0412: Gofile refusing guests is for good, whatever is here.
+        assert!(worth_handing_on(&format!("Gofile: {}", crate::resolvers::gofile::NOT_FOR_GUESTS), false, 0));
+        // Gofile out of guest sessions for this network: moves on only with nothing here yet.
+        assert!(worth_handing_on(&format!("Gofile: {}", crate::resolvers::gofile::NO_GUEST), false, 0));
+        assert!(!worth_handing_on(&format!("Gofile: {}", crate::resolvers::gofile::NO_GUEST), false, 5 << 30));
+        assert!(worth_handing_on("could not solve the page", true, 0));
+        assert!(worth_handing_on(&refused_text(403, true), false, 0));
+        assert!(worth_handing_on(filez_refused, false, 0));
+        // 30 GB here: the error stands, and Retry carries on.
+        assert!(!worth_handing_on("the page timed out", true, 30 << 30));
+        assert!(!worth_handing_on(&refused_text(403, true), false, 30 << 30));
+        assert!(!worth_handing_on(filez_refused, false, 30 << 30));
+        assert!(!worth_handing_on("Writing the download failed: the disk is full", false, 0));
+        assert!(!worth_handing_on("The connection kept dropping (the server answered 503). Resume to try again.", false, 0));
+    }
+
+    /// What the log says when a link never passes, without an address in it.
+    #[test]
+    fn the_log_says_how_the_networks_differ() {
+        let v4 = |s: &str| Some(network_of(s.parse().unwrap()));
+        assert_eq!(network_of("203.0.113.9".parse().unwrap()), "203.0.113.0/24");
+        assert_eq!(network_of("2001:db8:0:1:2::3".parse().unwrap()), "2001:db8:0:1::/64");
+        assert_eq!(network_verdict(v4("203.0.113.9"), v4("203.0.113.200"), v4("203.0.113.1")), "the same network");
+        assert_eq!(network_verdict(v4("203.0.113.9"), v4("198.51.100.1"), v4("203.0.113.1")), "the network changes between connections");
+        assert!(network_verdict(v4("203.0.113.9"), v4("203.0.113.9"), v4("198.51.100.1")).starts_with("kryo.to and its download server"));
+        assert_eq!(network_verdict(None, None, None), "could not tell");
+    }
+
+    /// A refused link tells a signed-out player to sign in (the app can then
+    /// mint over its own connection) instead of opening the page again.
+    #[test]
+    fn a_refused_link_says_what_gets_past_it() {
+        assert!(refused_own_text(403, false).contains("Sign in"));
+        assert!(!refused_own_text(403, true).contains("Sign in"));
+        assert!(refused_own_text(403, true).contains("mirror"));
+        assert!(refused_own_text(410, false).contains("expired"));
+        assert!(!refused_own_text(403, false).contains("page is open"));
+    }
+
     #[test]
     fn names_are_safe_folder_names() {
         assert_eq!(safe_name("Half-Life: Alyx?"), "Half-Life Alyx");
         assert_eq!(safe_name("..\\..\\x"), "x");
         assert_eq!(safe_name("   "), "Game");
+    }
+
+    /// A second mirror of one release sends the same file name. It used to
+    /// truncate the first row's archive, and Cancel on the first deleted it.
+    #[test]
+    fn a_second_download_of_the_same_file_gets_its_own_archive() {
+        // A folder that is not there, so no installed row's archive is found.
+        let dir = &std::env::temp_dir().join(format!("kryoto-claim-none-{}", std::process::id()));
+        let at = |name: &str| dir.join(name).to_string_lossy().into_owned();
+        let row = |id: &str, status: Status, path: &str| Download { id: id.into(), status, archive_path: path.into(), ..Default::default() };
+        let new = row("b", Status::Queued, "");
+        let idle: &[String] = &[];
+        for status in [Status::Failed, Status::Paused, Status::Downloading] {
+            let list = [row("a", status, &at("X.7z")), new.clone()];
+            assert_eq!(claim_archive_path(&list, idle, "b", dir, "X.7z"), dir.join("X (2).7z"), "{status:?}");
+            assert!(archive_shared(&list, idle, "b", &at("X.7z")));
+        }
+        // Finished with, or its archive already gone: free to take.
+        for status in [Status::Installed, Status::Canceled] {
+            let list = [row("a", status, &at("X.7z")), new.clone()];
+            assert_eq!(claim_archive_path(&list, idle, "b", dir, "X.7z"), dir.join("X.7z"), "{status:?}");
+            assert!(!archive_shared(&list, idle, "b", &at("X.7z")));
+        }
+        // Cancelled, but its task still has the file open until it stops.
+        let list = [row("a", Status::Canceled, &at("X.7z")), new.clone()];
+        assert_eq!(claim_archive_path(&list, &["a".to_string()], "b", dir, "X.7z"), dir.join("X (2).7z"));
+        // The player's own file is theirs whatever its row says.
+        let mut theirs = row("a", Status::Installed, &at("X.7z"));
+        theirs.from_file = true;
+        assert_eq!(claim_archive_path(&[theirs, new.clone()], idle, "b", dir, "X.7z"), dir.join("X (2).7z"));
+        // Its own path is no other row's, and an empty path is nobody's.
+        let list = [row("b", Status::Failed, &at("X.7z"))];
+        assert_eq!(claim_archive_path(&list, idle, "b", dir, "X.7z"), dir.join("X.7z"));
+        assert!(!archive_shared(&[row("a", Status::Failed, "")], idle, "b", ""));
+        let list = [row("a", Status::Failed, &at("X.7z")), row("c", Status::Paused, &at("X (2).7z")), new.clone()];
+        assert_eq!(claim_archive_path(&list, idle, "b", dir, "X.7z"), dir.join("X (3).7z"));
+        assert_eq!(claim_archive_path(&[row("a", Status::Failed, &at("Game")), new.clone()], idle, "b", dir, "Game"), dir.join("Game (2)"));
+        // A row that got `X (2).7z` keeps it when it starts over after the first is gone.
+        let list = [row("b", Status::Downloading, &at("X (2).7z"))];
+        assert_eq!(claim_archive_path(&list, idle, "b", dir, "X.7z"), dir.join("X (2).7z"));
+    }
+
+    #[test]
+    fn a_numbered_archive_keeps_its_kind_and_volume() {
+        assert_eq!(numbered_name("X.7z", 2), "X (2).7z");
+        assert_eq!(numbered_name("Game.7z.001", 2), "Game (2).7z.001");
+        assert_eq!(numbered_name("Game.001", 3), "Game (3).001");
+        assert_eq!(numbered_name("Game v1.2.zip", 2), "Game v1.2 (2).zip");
+        assert_eq!(numbered_name("Game", 2), "Game (2)");
+        assert_eq!(numbered_name(".7z", 2), ".7z (2)");
+    }
+
+    /// An installed game's archive kept on disk is what Get the files back
+    /// reads, so a new download of the same file does not write over it.
+    #[test]
+    fn a_kept_archive_of_an_installed_game_is_left_alone() {
+        let dir = std::env::temp_dir().join(format!("kryoto-claim-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let kept = dir.join("X.7z");
+        std::fs::write(&kept, b"7z").unwrap();
+        let installed = Download { id: "a".into(), status: Status::Installed, archive_path: kept.to_string_lossy().into_owned(), ..Default::default() };
+        let list = [installed, Download { id: "b".into(), status: Status::Queued, ..Default::default() }];
+        assert_eq!(claim_archive_path(&list, &[], "b", &dir, "X.7z"), dir.join("X (2).7z"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// With archive deletion off, a new download of a game gets `X (2).7z`
+    /// beside the archive the last install kept: once it is installed, the
+    /// old one is replaced and goes, never one an add-on, the player or
+    /// another download still has.
+    #[test]
+    fn the_archive_an_install_replaces_goes_once_it_is_in_place() {
+        let dir = std::env::temp_dir().join(format!("kryoto-superseded-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let at = |name: &str| {
+            let p = dir.join(name);
+            std::fs::write(&p, b"7z").unwrap();
+            p.to_string_lossy().into_owned()
+        };
+        let installed = |id: &str, game: &str, path: &str| Download {
+            id: id.into(),
+            status: Status::Installed,
+            game_id: Some(game.into()),
+            file_name: "X.7z".into(),
+            archive_path: path.into(),
+            ..Default::default()
+        };
+        let (old, new) = (at("X.7z"), at("X (2).7z"));
+        let list = [installed("a", "g", &old), installed("b", "g", &new)];
+        assert_eq!(superseded_archives(&list, &[], "b", "g"), std::slice::from_ref(&old));
+        // The same file again (deletion was on, or it was reused): nothing goes.
+        assert!(superseded_archives(&[installed("a", "g", &new), installed("b", "g", &new)], &[], "b", "g").is_empty());
+        // Another game's archive, an add-on's, the player's own file: kept.
+        assert!(superseded_archives(&[installed("a", "h", &old), installed("b", "g", &new)], &[], "b", "g").is_empty());
+        let mut addon = installed("a", "g", &old);
+        addon.addon = Some("DLC: Firebird".into());
+        assert!(superseded_archives(&[addon, installed("b", "g", &new)], &[], "b", "g").is_empty());
+        let mut theirs = installed("a", "g", &old);
+        theirs.from_file = true;
+        assert!(superseded_archives(&[theirs, installed("b", "g", &new)], &[], "b", "g").is_empty());
+        // A download going into that same file still needs it.
+        let going = Download { id: "c".into(), status: Status::Downloading, archive_path: old.clone(), ..Default::default() };
+        assert!(superseded_archives(&[installed("a", "g", &old), going, installed("b", "g", &new)], &[], "b", "g").is_empty());
+        // An older build under another name: the player's to keep.
+        let mut older = installed("a", "g", &at("X v1.0.7z"));
+        older.file_name = "X v1.0.7z".into();
+        assert!(superseded_archives(&[older, installed("b", "g", &new)], &[], "b", "g").is_empty());
+        // Two older rows of the game on one file: it goes once.
+        assert_eq!(superseded_archives(&[installed("a", "g", &old), installed("c", "g", &old), installed("b", "g", &new)], &[], "b", "g"), std::slice::from_ref(&old));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -5756,6 +8090,11 @@ mod tests {
         assert!(installed_build_in(&games, &d).is_some());
         d.sha256 = Some(b.clone());
         assert!(installed_build_in(&games, &d).is_none(), "fetched, and it is another file");
+        // "Game v1.0 - kryoto.7z" from the player's own file: no hash, and the
+        // same number as kryo.to's build, which is still an update.
+        let own = vec![LibraryGame { slug: Some("g".into()), version: Some("1.0".into()), unverified: true, ..Default::default() }];
+        d.sha256 = None;
+        assert!(installed_build_in(&own, &d).is_none(), "the player's own file is never kryo.to's");
     }
 
     #[test]
@@ -5764,9 +8103,19 @@ mod tests {
         assert_eq!(plain_name("Ōkami HD", None), "Okami HD");
         assert_eq!(plain_name("Pokémon™ Legends – Z-A", None), "Pokemon Legends - Z-A");
         assert_eq!(plain_name("Mörkö: Straße… 2", None), "Morko Strasse... 2");
+        assert_eq!(plain_name("Ștefan și Țara", None), "Stefan si Tara");
         assert_eq!(plain_name("ドラゴンクエスト", Some("dragon-quest")), "dragon-quest");
         assert_eq!(plain_name("ドラゴンクエスト", None), "Game");
         assert_eq!(plain_name("Half-Life: Alyx?", None), "Half-Life Alyx");
+    }
+
+    /// A cancelled or failed unpack throws away only its own staging folder.
+    #[test]
+    fn only_a_staging_folder_is_thrown_away() {
+        assert!(is_staging(Path::new("D:/Kryoto Games/.Hades.installing")));
+        for not in ["D:/Kryoto Games", "D:/", "D:/Games/Hades", "D:/Games/.installing", "D:/Games/Hades.installing"] {
+            assert!(!is_staging(Path::new(not)), "{not}");
+        }
     }
 
     #[test]
@@ -5816,6 +8165,108 @@ mod tests {
         d
     }
 
+    /// A stand-in for the HatchZip command line that prints `said` on its
+    /// error output and exits with `code`, whatever it is asked.
+    fn fake_hatchzip(dir: &Path, said: &str, code: u8) -> PathBuf {
+        #[cfg(windows)]
+        {
+            let tool = dir.join("hatchzip.cmd");
+            std::fs::write(&tool, format!("@echo off\r\necho error: {said} 1>&2\r\nexit /b {code}\r\n")).unwrap();
+            tool
+        }
+        #[cfg(not(windows))]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let tool = dir.join("hatchzip");
+            std::fs::write(&tool, format!("#!/bin/sh\necho \"error: {said}\" >&2\nexit {code}\n")).unwrap();
+            std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+            tool
+        }
+    }
+
+    /// KB-0338, Forza Horizon 6 on 0.3.11: HatchZip's `check` refuses the
+    /// archive for `forzahorizon6.exe:4` (an NTFS stream) before anything
+    /// changes. 7-Zip takes over with the archive whole; it used to stop on
+    /// "HatchZip could not unpack it ... Press Retry", and Retry asked the
+    /// same check again.
+    #[test]
+    fn an_archive_hatchzip_refuses_is_unpacked_with_7zip_instead() {
+        let dir = scratch("hz-refused");
+        let archive = dir.join("FH6 - Kryoto.7z");
+        std::fs::write(&archive, b"0123456789").unwrap();
+        let said = "'FH6/Forza Horizon 6/forzahorizon6.exe:4' would be written outside the destination folder; extraction refused";
+        let stop = AtomicU8::new(RUN);
+        for code in [1, 4] {
+            let tool = fake_hatchzip(&dir, said, code);
+            let got = extract_in_place(&tool, &archive, &dir.join("staging"), &dir, "Forza Horizon 6", 20, None, false, &|_, _| {}, &stop);
+            assert!(matches!(got, Ok(None)), "exit {code}: {got:?}");
+            assert_eq!(std::fs::read(&archive).unwrap(), b"0123456789", "the archive is kept for 7-Zip");
+        }
+        // Anything else from the check is still said as it is.
+        let tool = fake_hatchzip(&dir, "something else went wrong", 1);
+        let got = extract_in_place(&tool, &archive, &dir.join("staging"), &dir, "Forza Horizon 6", 20, None, false, &|_, _| {}, &stop);
+        assert!(got.as_ref().is_err_and(|e| e.starts_with("HatchZip could not unpack it")), "{got:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A stand-in for HatchZip that runs out of memory the first time, and
+    /// exits with `then` every time after (the run one block at a time).
+    fn fake_hatchzip_then(dir: &Path, then: u8) -> PathBuf {
+        let said = "dictionary allocation too large";
+        #[cfg(windows)]
+        {
+            let tool = dir.join("hatchzip.cmd");
+            std::fs::write(&tool, format!("@echo off\r\nif exist \"%~dp0ran\" exit /b {then}\r\necho.>\"%~dp0ran\"\r\necho error: {said} 1>&2\r\nexit /b 1\r\n")).unwrap();
+            tool
+        }
+        #[cfg(not(windows))]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let tool = dir.join("hatchzip");
+            std::fs::write(&tool, format!("#!/bin/sh\nhere=$(dirname \"$0\")\nif [ -f \"$here/ran\" ]; then exit {then}; fi\n: > \"$here/ran\"\necho \"error: {said}\" >&2\nexit 1\n")).unwrap();
+            std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+            tool
+        }
+    }
+
+    /// Red Dead Redemption 2, 117 GB: out of memory part way, the unpack
+    /// carries on one block at a time, which takes hours. A Pause, a quit or
+    /// a full drive in that run used to throw away the archive, its place and
+    /// what was unpacked, and the whole game was downloaded again.
+    #[test]
+    fn a_pause_while_carrying_on_one_block_at_a_time_keeps_everything() {
+        let stop = AtomicU8::new(RUN);
+        for (code, name) in [(130u8, "paused"), (3, "full")] {
+            let dir = scratch(&format!("hz-retry-{name}"));
+            let archive = dir.join("RDR2 - Kryoto.7z");
+            std::fs::write(&archive, b"0123456789").unwrap();
+            let place = dir.join("RDR2 - Kryoto.7z.hatchzip");
+            std::fs::write(&place, b"x").unwrap();
+            let staging = dir.join("staging");
+            std::fs::create_dir_all(&staging).unwrap();
+            std::fs::write(staging.join("unpacked.bin"), b"x").unwrap();
+            let tool = fake_hatchzip_then(&dir, code);
+            let got = extract_in_place(&tool, &archive, &staging, &dir, "Red Dead Redemption 2", 20, None, true, &|_, _| {}, &stop);
+            assert!(dir.join("ran").is_file(), "{name}: the first run ran out of memory");
+            assert!(got.as_ref().is_err_and(|e| e != HATCHZIP_MEMORY), "{name}: {got:?}");
+            if code == 130 {
+                assert_eq!(got.as_ref().err().map(String::as_str), Some(STOPPED), "a Pause stays a Pause");
+            }
+            assert!(archive.is_file() && place.is_file() && staging.join("unpacked.bin").is_file(), "{name}: everything stays to carry on from");
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        // Out of memory even one block at a time: only a fresh copy is left.
+        let dir = scratch("hz-retry-memory");
+        let archive = dir.join("RDR2 - Kryoto.7z");
+        std::fs::write(&archive, b"0123456789").unwrap();
+        std::fs::write(dir.join("RDR2 - Kryoto.7z.hatchzip"), b"x").unwrap();
+        let tool = fake_hatchzip(&dir, "dictionary allocation too large", 1);
+        let got = extract_in_place(&tool, &archive, &dir.join("staging"), &dir, "Red Dead Redemption 2", 20, None, true, &|_, _| {}, &stop);
+        assert_eq!(got.as_ref().err().map(String::as_str), Some(HATCHZIP_MEMORY));
+        assert!(!archive.exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn the_exe_decides_the_root_whether_or_not_there_is_a_top_folder() {
         let d = scratch("locate");
@@ -5829,6 +8280,18 @@ mod tests {
         let (root, exe) = locate(&d, "");
         assert_eq!(root, d.join("Captain Hardcore"));
         assert_eq!(exe, "Captain Hardcore.exe");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_backup_in_kryotos_own_folder_is_never_taken_for_the_game() {
+        let d = scratch("locate-own");
+        for f in [".kryoto-orig/Game.exe", ".kryoto-mods/originals/Game.exe", "Game.exe"] {
+            std::fs::create_dir_all(d.join(f).parent().unwrap()).unwrap();
+            std::fs::write(d.join(f), b"x").unwrap();
+        }
+        assert_eq!(find_exes(&d, 4), vec![d.join("Game.exe")]);
+        assert_eq!(locate(&d, "Game.exe"), (d.clone(), "Game.exe".to_string()));
         let _ = std::fs::remove_dir_all(d);
     }
 
@@ -5882,6 +8345,69 @@ mod tests {
         assert!(root.join(&exe).is_file());
         assert_eq!(std::fs::read(root.join("Data/level.bin")).unwrap().len(), 300_000);
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// KB-0117: our own server cutting the download again and again hands it
+    /// to a mirror. Cuts spread over hours of a healthy download never do.
+    #[test]
+    fn only_cuts_close_together_hand_a_download_to_a_mirror() {
+        let start = Instant::now();
+        let mut run = (0, None);
+        let spread: Vec<u32> = (0..6).map(|h| cuts_lately(&mut run, start + std::time::Duration::from_secs(3600 * h))).collect();
+        assert_eq!(spread, vec![1; 6], "one an hour over five hours");
+        let later = start + std::time::Duration::from_secs(6 * 3600);
+        let close: Vec<u32> = (0..6).map(|i| cuts_lately(&mut run, later + std::time::Duration::from_secs(20 * i))).collect();
+        assert_eq!(close.last(), Some(&OWN_CUTS_BEFORE_MIRROR), "six in two minutes: {close:?}");
+        // Six back to back, each a range stalling through all four tries of a
+        // minute (an answer after 30 s, then 30 s of nothing) and the waits:
+        // 25 minutes from the first to the sixth.
+        let mut run = (0, None);
+        let slow: Vec<u32> = (0..6).map(|i| cuts_lately(&mut run, later + std::time::Duration::from_secs(300 * i))).collect();
+        assert_eq!(slow.last(), Some(&OWN_CUTS_BEFORE_MIRROR), "{slow:?}");
+        // A quiet stretch after a few starts the count again.
+        let after = later + std::time::Duration::from_secs(1500 + 11 * 60);
+        assert_eq!(cuts_lately(&mut run, after), 1);
+    }
+
+    /// A mirror served a damaged copy of the right size; the player put
+    /// kryo.to's good copy under the same name. Same size, so it used to keep
+    /// the damaged one's hash, and every Retry said "not a copy of any file
+    /// kryo.to lists".
+    #[test]
+    fn a_file_replaced_under_the_same_name_and_size_is_read_anew() {
+        let dir = scratch("own-file-stamp");
+        let file = dir.join("Captain Hardcore - kryoto.7z");
+        std::fs::write(&file, b"damaged!").unwrap();
+        let first = file_stamp(&std::fs::metadata(&file).unwrap());
+        let mut row = Download { from_file: true, file_stamp: Some(first), file_sha: Some("d".repeat(64)), tested: true, verified: true, sha256: Some("d".repeat(64)), addon: Some("DLC: Firebird".into()), total: Some(8), received: 8, ..Default::default() };
+        assert_eq!(file_stamp(&std::fs::metadata(&file).unwrap()), first, "read again, it is the same file");
+
+        std::fs::write(&file, b"good one").unwrap();
+        std::fs::File::options().write(true).open(&file).unwrap().set_modified(UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000)).unwrap();
+        let now = file_stamp(&std::fs::metadata(&file).unwrap());
+        assert_eq!(now.0, first.0, "the same size");
+        assert_ne!(now, first, "but another file");
+        read_anew(&mut row, now);
+        assert!(row.file_sha.is_none() && !row.tested && !row.verified && row.sha256.is_none() && row.addon.is_none(), "{row:?}");
+        assert_eq!((row.file_stamp, row.total, row.received), (Some(now), Some(8), 8));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A row that only waits for a sign-in carries on by itself: it stays in
+    /// this PC's log as a warning and is never reported as an app error.
+    #[test]
+    fn a_wait_for_a_sign_in_is_not_an_app_error() {
+        assert!(waits_for_sign_in(crate::phone::SIGNED_OUT));
+        assert!(waits_for_sign_in(ADDON_SIGNED_OUT));
+        // Our own link refused with nobody signed in: it waits for a sign-in too.
+        let refused = refused_own_text(403, false);
+        assert!(waits_for_sign_in(&refused), "{refused}");
+        // The bottom bar counts it as waiting by these words (BottomBar.tsx).
+        assert!(refused.contains("once you are signed in"), "{refused}");
+        assert!(!waits_for_sign_in(&refused_own_text(403, true)));
+        assert!(!waits_for_sign_in(&refused_own_text(410, false)), "a link run out does not wait");
+        assert!(!waits_for_sign_in("The connection kept dropping (timed out). Resume to try again."));
+        assert!(!waits_for_sign_in("kryo.to wants a check only its page can pass. Press Download on X's page, or Retry later."));
     }
 
     #[test]
@@ -5971,6 +8497,17 @@ mod tests {
         assert!(!same_file(Some("a-3"), Some(10), Some("a-3"), Some(11)));
     }
 
+    /// KB-0117: a save that takes the hard disk 6 s is not run again 15 s
+    /// later, which stalled every connection for 6 s in every 15; a quick
+    /// one keeps the 15 s.
+    #[test]
+    fn saves_are_spaced_by_how_long_the_disk_takes() {
+        let s = std::time::Duration::from_secs;
+        assert_eq!(checkpoint_gap(s(0)), s(15));
+        assert_eq!(checkpoint_gap(std::time::Duration::from_millis(800)), s(15));
+        assert_eq!(checkpoint_gap(s(6)), s(60));
+    }
+
     #[test]
     fn retries_back_off_to_a_minute() {
         assert_eq!((1..=7).map(backoff).collect::<Vec<_>>(), vec![2, 4, 8, 16, 30, 60, 60]);
@@ -6020,7 +8557,7 @@ mod tests {
         let (progress, arrived) = (vec![AtomicU64::new(0)], vec![AtomicU64::new(0)]);
         let (stop, limiter) = (AtomicU8::new(RUN), Limiter::new(0));
         let expect = Expected { etag: Some("v1".into()), total: Some(total) };
-        let client = reqwest::Client::new();
+        let client = crate::net::builder().build().unwrap_or_default();
         let res = rt.block_on(fetch_range(&client, url, &path, 0, seg, &progress, &arrived, &stop, &limiter, &expect));
         (res, std::fs::read(&path).unwrap())
     }
@@ -6055,7 +8592,7 @@ mod tests {
             rt.spawn(async move {
                 let (stop, limiter) = (AtomicU8::new(RUN), Limiter::new(0));
                 let expect = Expected { etag: Some("v1".into()), total: Some(1000) };
-                fetch_range(&reqwest::Client::new(), &url, &path, 0, Segment { start: 0, end: 999, done: 0 }, &progress, &arrived, &stop, &limiter, &expect).await.is_ok()
+                fetch_range(&crate::net::builder().build().unwrap_or_default(), &url, &path, 0, Segment { start: 0, end: 999, done: 0 }, &progress, &arrived, &stop, &limiter, &expect).await.is_ok()
             })
         };
         let started = Instant::now();
@@ -6154,7 +8691,7 @@ mod tests {
             });
             let path = scratch("bench").join("file.bin");
             std::fs::File::create(&path).unwrap().set_len(TOTAL).unwrap();
-            let client = reqwest::Client::builder().tcp_nodelay(true).build().unwrap();
+            let client = crate::net::builder().tcp_nodelay(true).build().unwrap();
             let url = format!("http://{addr}/file");
             for conns in [8u32, 16] {
                 let segs = Arc::new(split(TOTAL, conns));
@@ -6223,13 +8760,37 @@ mod tests {
         assert!(disk_failed(&file, "I/O error").contains("Retry"));
     }
 
+    /// One stream whose last sync failed: all of it arrived, but the disk
+    /// confirmed only part. Retry fetches the rest rather than install it.
+    #[test]
+    fn retry_skips_the_fetch_only_for_what_the_disk_confirmed() {
+        let one = |synced| Download { archive_path: "C:/x.7z".into(), total: Some(100), received: 100, synced, ..Default::default() };
+        assert!(!fully_fetched(&one(Some(40))), "the disk confirmed 40 of 100");
+        assert!(fully_fetched(&one(Some(100))));
+        assert!(fully_fetched(&one(None)), "an older row goes by its length as before");
+
+        // Ranges go by their ranges, whatever `synced` says.
+        let ranged = |done| Download { segments: vec![Segment { start: 0, end: 99, done }], ..one(Some(0)) };
+        assert!(!fully_fetched(&ranged(60)));
+        assert!(fully_fetched(&ranged(100)));
+
+        assert!(!fully_fetched(&Download { archive_path: String::new(), ..one(Some(100)) }));
+        assert!(!fully_fetched(&Download { total: Some(0), received: 0, ..one(None) }));
+    }
+
     /// Ranges one after another on the same client go on the connection the
     /// last one used, not on a new one each (KB-0289).
+    ///
+    /// On one thread, so the order is fixed. Once an answer is read to its end,
+    /// hyper puts the connection back in the pool from a task of its own. On
+    /// worker threads the next range could ask for a connection before that
+    /// task ran, find the pool empty and open a second one, which is what made
+    /// this fail now and then on a busy CI runner.
     #[test]
     fn ranges_one_after_another_reuse_their_connection() {
         use std::sync::atomic::AtomicUsize;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let connections = Arc::new(AtomicUsize::new(0));
         let url = rt.block_on(async {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -6275,9 +8836,14 @@ mod tests {
         let (stop, limiter) = (AtomicU8::new(RUN), Limiter::new(0));
         let expect = Expected { etag: None, total: Some(3000) };
         let client = client_builder().build().unwrap();
-        for (i, seg) in segs.iter().enumerate() {
-            assert!(rt.block_on(fetch_range(&client, &url, &path, i, seg.clone(), &progress, &arrived, &stop, &limiter, &expect)).is_ok());
-        }
+        rt.block_on(async {
+            for (i, seg) in segs.iter().enumerate() {
+                assert!(fetch_range(&client, &url, &path, i, seg.clone(), &progress, &arrived, &stop, &limiter, &expect).await.is_ok());
+                // Reading the end of the answer woke that task; it runs here,
+                // before the next range asks for a connection.
+                tokio::task::yield_now().await;
+            }
+        });
         let file = std::fs::read(&path).unwrap();
         assert!((0..3000).all(|i| file[i] == byte_at(i as u64)));
         assert_eq!(connections.load(Ordering::SeqCst), 1, "each range opened a connection of its own");

@@ -70,23 +70,188 @@ fn drive_of(path: &Path) -> String {
         .unwrap_or_else(|| "/".into())
 }
 
-/// The game's own folder inside whichever library folder holds it: for
-/// `D:\Kryoto Games\Hades\bin\Hades.exe`'s root `D:\Kryoto Games\Hades\bin`,
-/// that is `D:\Kryoto Games\Hades`. `None` when the game is not in one of
-/// them - it was added from somewhere else, and is not ours to move or delete.
-pub fn game_folder(folders: &[String], install_dir: &str) -> Option<PathBuf> {
-    let dir = PathBuf::from(install_dir).canonicalize().ok()?;
-    for f in folders {
-        let Ok(root) = PathBuf::from(f).canonicalize() else { continue };
-        if let Ok(rest) = dir.strip_prefix(&root) {
-            let first = rest.components().next()?;
-            if let Component::Normal(name) = first {
-                return Some(root.join(name));
-            }
-        }
-    }
-    None
+/// The game's own folder inside the innermost library folder that holds it:
+/// for `D:\Kryoto Games\Hades\bin\Hades.exe`'s root `D:\Kryoto Games\Hades\bin`,
+/// that is `D:\Kryoto Games\Hades`, even with `D:\` a library folder too.
+/// `None` when the game is not in one of them - it was added from somewhere
+/// else, and is not ours to move or delete - or when that folder holds another
+/// library folder, as `D:\Games\Steam` does with `D:\Games\Steam\Library` added.
+///
+/// KB-0375: the first folder under the library folder is not the game's when
+/// the game sits deeper (`X:\Games\Foo` with `X:\` a library folder, `Games`
+/// holding other folders too). The game's folder is exact, so neither a move,
+/// a rename, an update nor Repair takes anything else along:
+/// - that first folder, when it is provably a wrapper of this game alone: it
+///   carries the game's install record or marker at its top, or it is named
+///   for the game and holds nothing but the way down to the game;
+/// - else the highest folder down to the game carrying the game's own install
+///   record (`.kryoto-release.json`, listing the game's files), else its own
+///   marker (`.kryoto-game.json`);
+/// - else the game's install folder itself.
+pub fn game_folder(folders: &[String], game: &LibraryGame) -> Option<PathBuf> {
+    let dir = PathBuf::from(&game.install_dir).canonicalize().ok()?;
+    game_folder_in(&canonical_roots(folders), &dir, game).map(|(_, f)| f)
 }
+
+/// `game_folder` on paths already canonical, with which of `roots` it is in.
+fn game_folder_in(roots: &[Option<PathBuf>], dir: &Path, game: &LibraryGame) -> Option<(usize, PathBuf)> {
+    let (at, first) = own_folder(roots, dir)?;
+    exact_folder(roots[at].as_ref()?, first, dir, game).map(|f| (at, f))
+}
+
+/// `game_folder`'s rules from `first`, the first folder under `library`.
+fn exact_folder(library: &Path, first: PathBuf, dir: &Path, game: &LibraryGame) -> Option<PathBuf> {
+    let dir = dir.to_path_buf();
+    if first == dir {
+        return Some(dir);
+    }
+    // From the game's folder up to the first folder under the library folder.
+    let chain: Vec<&Path> = dir.ancestors().take_while(|a| a.starts_with(&first)).collect();
+    if carries_own(game, &first, &dir) || crate::safe_delete::named_for(game, &first, library) && only_way_down(game, &first, &dir) {
+        return Some(first);
+    }
+    let by_record = chain.iter().rev().find(|a| own_record(a, &dir));
+    let by_marker = || chain.iter().rev().find(|a| own_marker(game, a));
+    Some(by_record.or_else(by_marker).map_or(dir.clone(), |a| a.to_path_buf()))
+}
+
+/// `folder` carries this game's install record or marker at its top.
+fn carries_own(game: &LibraryGame, folder: &Path, dir: &Path) -> bool {
+    own_record(folder, dir) || own_marker(game, folder)
+}
+
+/// `folder` carries the game's install record: the installer wrote it where
+/// the game is (`dir`), and one above lists the files down there.
+fn own_record(folder: &Path, dir: &Path) -> bool {
+    use crate::community_offer::{read_json, ReleaseRecord, RELEASE_RECORD};
+    let Some(record) = read_json::<ReleaseRecord>(&folder.join(RELEASE_RECORD)).filter(|r| !r.files.is_empty()) else { return false };
+    if folder == dir {
+        return true;
+    }
+    let Ok(rel) = dir.strip_prefix(folder) else { return false };
+    let down = format!("{}/", crate::safe_delete::key(&rel.to_string_lossy()));
+    record.files.keys().any(|f| crate::safe_delete::key(f).starts_with(&down))
+}
+
+/// `folder` carries the marker Kryoto wrote for this game.
+fn own_marker(game: &LibraryGame, folder: &Path) -> bool {
+    crate::library::read_marker(folder).is_some_and(|m| crate::safe_delete::same_game(&m, game))
+}
+
+/// Every folder from `top` down to `dir` holds nothing but the way down, or
+/// files and folders the game's install record lists.
+fn only_way_down(game: &LibraryGame, top: &Path, dir: &Path) -> bool {
+    use crate::community_offer::{read_json, ReleaseRecord, RELEASE_RECORD};
+    let levels: Vec<&Path> = dir.ancestors().skip(1).take_while(|a| a.starts_with(top)).collect();
+    levels.iter().all(|level| {
+        let Ok(read) = std::fs::read_dir(level) else { return false };
+        // A record above lists this level's other entries by their path from it.
+        let records: Vec<(PathBuf, Vec<String>)> = level
+            .ancestors()
+            .take_while(|a| a.starts_with(top))
+            .filter(|a| own_record(a, dir))
+            .filter_map(|a| read_json::<ReleaseRecord>(&a.join(RELEASE_RECORD)).map(|r| (a.to_path_buf(), r.files.keys().map(|k| crate::safe_delete::key(k)).collect())))
+            .collect();
+        read.flatten().all(|e| {
+            let path = e.path();
+            if dir.starts_with(&path) {
+                return true;
+            }
+            let name = e.file_name().to_string_lossy().to_ascii_lowercase();
+            if (name == crate::library::MARKER && own_marker(game, level)) || (name == RELEASE_RECORD && own_record(level, dir)) {
+                return true;
+            }
+            records.iter().any(|(at, files)| {
+                let Ok(rel) = path.strip_prefix(at) else { return false };
+                let rel = crate::safe_delete::key(&rel.to_string_lossy());
+                let down = format!("{rel}/");
+                files.iter().any(|f| *f == rel || f.starts_with(&down))
+            })
+        })
+    })
+}
+
+/// The game's folder is its own by `game_folder`'s rules, for a folder found
+/// some other way (`outside_root` climbing out of `bin`): the game's folder
+/// itself, one carrying its record or marker, or one holding nothing but the
+/// way down to it.
+fn is_own_top(game: &LibraryGame, top: &Path, dir: &Path) -> bool {
+    top == dir || carries_own(game, top, dir) || only_way_down(game, top, dir)
+}
+
+/// The first folder under the innermost library folder that holds the
+/// canonical `dir`, with which of `roots` that is: where `game_folder` starts.
+fn own_folder(roots: &[Option<PathBuf>], dir: &Path) -> Option<(usize, PathBuf)> {
+    let at = innermost_root(roots, dir)?;
+    let root = roots[at].as_ref()?;
+    let Some(Component::Normal(name)) = dir.strip_prefix(root).ok()?.components().next() else {
+        return None;
+    };
+    let folder = root.join(name);
+    if roots.iter().flatten().any(|r| r.starts_with(&folder)) {
+        return None;
+    }
+    Some((at, folder))
+}
+
+/// `own_folder` as the uninstall used it up to 0.3.12, for safe_delete's test
+/// that reproduces KB-0375.
+#[cfg(test)]
+pub(crate) fn own_folder_for_tests(roots: &[Option<PathBuf>], dir: &Path) -> Option<(usize, PathBuf)> {
+    own_folder(roots, dir)
+}
+
+/// The library folders as the disk spells them, in the same order: `None` for
+/// one that is not there, such as a drive that is unplugged.
+fn canonical_roots(folders: &[String]) -> Vec<Option<PathBuf>> {
+    folders.iter().map(|f| PathBuf::from(f).canonicalize().ok()).collect()
+}
+
+/// Which of `roots` the canonical `dir` is in: the innermost, so with
+/// `D:\Games` and `D:\Games\Kryoto` both library folders a game in the second
+/// is in the second, whichever comes first.
+fn innermost_root(roots: &[Option<PathBuf>], dir: &Path) -> Option<usize> {
+    roots
+        .iter()
+        .enumerate()
+        .filter_map(|(at, r)| r.as_ref().filter(|r| dir.starts_with(r)).map(|r| (at, r.components().count())))
+        .max_by_key(|&(_, depth)| depth)
+        .map(|(at, _)| at)
+}
+
+/// How many games Settings > Storage lists under `roots[at]`: those in their
+/// own folder in it, and not in a library folder inside it.
+fn games_in(roots: &[Option<PathBuf>], at: usize, games: &[LibraryGame]) -> usize {
+    games
+        .iter()
+        .filter_map(|g| PathBuf::from(&g.install_dir).canonicalize().ok())
+        .filter(|dir| own_folder(roots, dir).is_some_and(|(i, _)| i == at))
+        .count()
+}
+
+/// Another game in the library is also in `folder`: deleting or moving it
+/// would take that game along. `leaving` are the games going with it.
+pub fn holds_other_games(games: &[LibraryGame], leaving: &[&str], folder: &Path) -> bool {
+    holds_other_games_in(games, &game_dirs(games), leaving, folder)
+}
+
+/// Each game's folder as the disk spells it, in the library's order: `None`
+/// for one with no folder or one that is not there.
+fn game_dirs(games: &[LibraryGame]) -> Vec<Option<PathBuf>> {
+    games.iter().map(|g| if g.install_dir.is_empty() { None } else { PathBuf::from(&g.install_dir).canonicalize().ok() }).collect()
+}
+
+/// `holds_other_games` with each game's folder from `game_dirs`.
+fn holds_other_games_in(games: &[LibraryGame], dirs: &[Option<PathBuf>], leaving: &[&str], folder: &Path) -> bool {
+    games.iter().zip(dirs).any(|(g, dir)| !leaving.contains(&g.id.as_str()) && dir.as_ref().is_some_and(|dir| dir.starts_with(folder)))
+}
+
+/// The player's home folder, canonical.
+fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from).and_then(|h| h.canonicalize().ok())
+}
+
+const NOT_OWN: &str = "Its folder holds more than this game, so Kryoto does not move it. Move it yourself, then point Properties at the new place.";
 
 /// The folder of a game added from somewhere else (brought over from Hydra,
 /// or picked in Add a game): its install folder, out of the subfolders
@@ -95,37 +260,43 @@ pub fn game_folder(folders: &[String], install_dir: &str) -> Option<PathBuf> {
 /// usual folders, a library folder, or a folder another game in the library
 /// is also in. Moving it moves exactly that folder.
 pub fn outside_root(games: &[LibraryGame], folders: &[String], game: &LibraryGame) -> Result<PathBuf, String> {
+    outside_root_in(games, &game_dirs(games), &canonical_roots(folders), home_dir().as_deref(), game)
+}
+
+/// `outside_root` on what is worked out already: each game's folder from
+/// `game_dirs`, the library folders from `canonical_roots`, and the home folder.
+fn outside_root_in(games: &[LibraryGame], dirs: &[Option<PathBuf>], roots: &[Option<PathBuf>], home: Option<&Path>, game: &LibraryGame) -> Result<PathBuf, String> {
     const INNER: &[&str] = &["bin", "bin64", "bin32", "x64", "x86", "win64", "win32", "binaries", "retail", "_retail_", "release"];
-    let mut root = PathBuf::from(&game.install_dir).canonicalize().map_err(|_| "Its folder is not there any more.".to_string())?;
+    let dir = PathBuf::from(&game.install_dir).canonicalize().map_err(|_| "Its folder is not there any more.".to_string())?;
+    let mut root = dir.clone();
     while root.file_name().is_some_and(|n| INNER.contains(&n.to_string_lossy().to_ascii_lowercase().as_str())) {
         match root.parent() {
             Some(p) if p.parent().is_some() => root = p.to_path_buf(),
             _ => break,
         }
     }
-    let not_own = || Err("Its folder holds more than this game, so Kryoto does not move it. Move it yourself, then point Properties at the new place.".to_string());
+    let not_own = || Err(NOT_OWN.to_string());
     // A drive (C:\) or one level under it (C:\Games) is a place, not a game.
     if root.components().filter(|c| matches!(c, Component::Normal(_))).count() < 2 {
         return not_own();
     }
-    let canon = |p: &str| PathBuf::from(p).canonicalize().ok();
-    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from).and_then(|h| h.canonicalize().ok());
-    if let Some(home) = &home {
+    if let Some(home) = home {
         let usual = ["", "Desktop", "Downloads", "Documents", "Games", "AppData", "AppData/Local", "AppData/Roaming", ".local/share"];
         if usual.iter().any(|u| root == home.join(u)) || !root.starts_with(home) && home.starts_with(&root) {
             return not_own();
         }
     }
-    for f in folders.iter().filter_map(|f| canon(f)) {
-        if root == f || f.starts_with(&root) {
+    for f in roots.iter().flatten() {
+        if root == *f || f.starts_with(&root) {
             return not_own();
         }
     }
-    let others = games.iter().filter(|g| g.id != game.id && !g.install_dir.is_empty()).filter_map(|g| canon(&g.install_dir));
-    for dir in others {
-        if dir.starts_with(&root) {
-            return not_own();
-        }
+    if holds_other_games_in(games, dirs, &[game.id.as_str()], &root) {
+        return not_own();
+    }
+    // Out of `bin` only into a folder that is plainly the game's (KB-0375).
+    if !is_own_top(game, &root, &dir) {
+        return not_own();
     }
     Ok(root)
 }
@@ -158,6 +329,8 @@ pub struct LibraryFolder {
     total: u64,
     free: u64,
     games: Vec<StoredGame>,
+    /// A whole drive or the home folder, added before Kryoto refused those.
+    warning: Option<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -233,6 +406,7 @@ fn overview<R: Runtime>(app: &AppHandle<R>) -> Result<StorageOverview, String> {
     let s = settings::load(app);
     let folders = settings::all_folders(&s);
     let games = library::load(app)?;
+    let roots = canonical_roots(&folders);
     let mut out: Vec<LibraryFolder> = folders
         .iter()
         .map(|f| {
@@ -246,25 +420,25 @@ fn overview<R: Runtime>(app: &AppHandle<R>) -> Result<StorageOverview, String> {
                 total,
                 free,
                 games: Vec::new(),
+                warning: wide_warning(&path),
             }
         })
         .collect();
     let mut elsewhere = Vec::new();
-    for g in &games {
+    // Each game's folder is looked up once: checking every game outside the
+    // library folders against all the others asked the disk N x N times.
+    let dirs = game_dirs(&games);
+    let home = home_dir();
+    for (g, dir) in games.iter().zip(&dirs) {
         // Another launcher's folder is that launcher's to manage and move.
         if let Some(who) = keeper(g) {
             elsewhere.push(stored(g, PathBuf::from(&g.install_dir), Some(who)));
             continue;
         }
-        match game_folder(&folders, &g.install_dir) {
-            Some(dir) => {
-                let at = out
-                    .iter()
-                    .position(|f| PathBuf::from(&f.path).canonicalize().is_ok_and(|r| dir.starts_with(r)))
-                    .unwrap_or(0);
-                out[at].games.push(stored(g, dir, None));
-            }
-            None => elsewhere.push(match outside_root(&games, &folders, g) {
+        match dir.as_deref().and_then(|dir| game_folder_in(&roots, dir, g)) {
+            // Listed under the innermost library folder that holds it, as game_folder finds it.
+            Some((at, folder)) => out[at].games.push(stored(g, folder, None)),
+            None => elsewhere.push(match outside_root_in(&games, &dirs, &roots, home.as_deref(), g) {
                 Ok(root) => stored(g, root, None),
                 Err(why) => stored(g, PathBuf::from(&g.install_dir), Some(why)),
             }),
@@ -290,7 +464,7 @@ pub async fn storage_folders(app: AppHandle) -> Result<Vec<LibraryFolder>, Strin
             .map(|f| {
                 let path = PathBuf::from(f);
                 let (total, free) = disk_space(&path).unwrap_or((0, 0));
-                LibraryFolder { path: f.clone(), drive: drive_of(&path), is_default: same_path(f, &s.library_dir), exists: path.is_dir(), total, free, games: Vec::new() }
+                LibraryFolder { path: f.clone(), drive: drive_of(&path), is_default: same_path(f, &s.library_dir), exists: path.is_dir(), total, free, games: Vec::new(), warning: wide_warning(&path) }
             })
             .collect()
     })
@@ -298,12 +472,50 @@ pub async fn storage_folders(app: AppHandle) -> Result<Vec<LibraryFolder>, Strin
     .map_err(|e| e.to_string())
 }
 
-/// Add a library folder. Made if it does not exist yet.
+/// Why a folder makes a poor library folder: a whole drive or the home folder
+/// holds much more than games (KB-0375). None when it is fine.
+fn too_wide(path: &Path, home: Option<&Path>) -> Option<&'static str> {
+    let full = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    if full.parent().is_none() {
+        return Some("a whole drive");
+    }
+    home.filter(|h| *h == full || h.starts_with(&full)).map(|_| "your home folder")
+}
+
+/// What Settings > Storage says under a library folder that is too wide.
+fn wide_warning(path: &Path) -> Option<String> {
+    too_wide(path, crate::safe_delete::home().as_deref()).map(|what| {
+        format!("This is {what}. Uninstalling only ever deletes what Kryoto installed, but new games are safer in a folder of their own: add one inside it and make it the default.")
+    })
+}
+
+/// A folder typed or pasted as well as picked (KB-0042): only a whole path,
+/// and one without "..". The check for a drive or the home folder cannot
+/// work that out while the folder is not there yet, so `/home/deck/New/..`
+/// got the home folder in.
+fn whole_path(path: &Path) -> Result<(), String> {
+    let example = if cfg!(windows) { r"D:\Kryoto Games" } else { "/home/deck/Games" };
+    if !path.is_absolute() {
+        return Err(format!("Type the folder's whole path, such as {example}."));
+    }
+    if path.components().any(|c| c == Component::ParentDir) {
+        return Err(format!("Type the folder's path without \"..\", such as {example}."));
+    }
+    Ok(())
+}
+
+/// Add a library folder. Made if it does not exist yet. Never a whole drive
+/// or the home folder: a folder for games inside it instead.
 #[tauri::command(async)]
 pub fn storage_add_folder(app: AppHandle, path: String) -> Result<(), String> {
     let path = path.trim().to_string();
     if path.is_empty() {
         return Err("Pick a folder.".into());
+    }
+    whole_path(Path::new(&path))?;
+    if let Some(what) = too_wide(Path::new(&path), crate::safe_delete::home().as_deref()) {
+        let inside = Path::new(&path).join("Kryoto Games");
+        return Err(format!("{path} is {what}, which holds much more than games. Add a folder for games inside it instead, such as {}.", inside.display()));
     }
     std::fs::create_dir_all(&path).map_err(|e| format!("Cannot use {path}: {e}"))?;
     let mut s = settings::load(&app);
@@ -325,8 +537,12 @@ pub fn storage_remove_folder(app: AppHandle, path: String) -> Result<(), String>
     if same_path(&path, &s.library_dir) {
         return Err("New games install here. Make another folder the default first.".into());
     }
-    let folders = vec![path.clone()];
-    let inside = library::load(&app)?.iter().filter(|g| game_folder(&folders, &g.install_dir).is_some()).count();
+    // A game in a library folder inside this one stays where it is.
+    let folders = settings::all_folders(&s);
+    let inside = match folders.iter().position(|f| settings::same_folder(f, &path)) {
+        Some(at) => games_in(&canonical_roots(&folders), at, &library::load(&app)?),
+        None => 0,
+    };
     if inside > 0 {
         return Err(format!(
             "{inside} game{} installed here. Move {} to another folder or uninstall {} first.",
@@ -414,6 +630,12 @@ pub fn recover_move<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
         return set_aside(&path, &journal, "the game's library entry changed since");
     }
     recover_paths(&journal, &game.install_dir)?;
+    // Moved, and stopped before its add-ons' kept files went along.
+    if same_path(&game.install_dir, &journal.new_dir) {
+        if let Err(e) = crate::addons::carry_backups(&journal.from, &journal.dest) {
+            crate::logging::warn("storage", &format!("An interrupted move left its add-ons' kept files beside {}: {e}", journal.from.display()));
+        }
+    }
     if journal.from.exists() && journal.dest.exists() {
         let extra = if same_path(&game.install_dir, &journal.new_dir) { &journal.from } else { &journal.dest };
         crate::logging::warn("storage", &format!("An interrupted move kept a second folder at {}. Inspect it before removing it.", extra.display()));
@@ -465,7 +687,7 @@ fn install_suffix(from: &Path, install: &Path) -> Result<PathBuf, String> {
     install.strip_prefix(from).map(Path::to_path_buf).map_err(|_| "The install folder is outside the game folder.".into())
 }
 
-fn copy_tree(from: &Path, to: &Path, progress: &mut dyn FnMut(u64)) -> std::io::Result<()> {
+pub(crate) fn copy_tree(from: &Path, to: &Path, progress: &mut dyn FnMut(u64)) -> std::io::Result<()> {
     std::fs::create_dir_all(to)?;
     for entry in std::fs::read_dir(from)? {
         let entry = entry?;
@@ -497,6 +719,8 @@ pub async fn storage_move(
     id: String,
     to: String,
 ) -> Result<(), String> {
+    crate::required::refuse()?;
+    let _busy = crate::busy::enter(&id, "being moved")?;
     if running.0.lock().map(|m| m.contains_key(&id)).unwrap_or(false) {
         return Err("Close the game first.".into());
     }
@@ -524,11 +748,7 @@ async fn move_game<R: Runtime>(app: &AppHandle<R>, id: &str, to: &str) -> Result
     if let Some(who) = keeper(&game) {
         return Err(who);
     }
-    // A game added from elsewhere moves in with its whole own folder.
-    let from = match game_folder(&folders, &game.install_dir) {
-        Some(from) => from,
-        None => outside_root(&games, &folders, &game)?,
-    };
+    let from = move_source(&games, &folders, &game)?;
     let name = from.file_name().ok_or("That game folder has no name.")?.to_owned();
     std::fs::create_dir_all(to).map_err(|e| e.to_string())?;
     let target_root = PathBuf::from(to).canonicalize().map_err(|e| e.to_string())?;
@@ -542,7 +762,12 @@ async fn move_game<R: Runtime>(app: &AppHandle<R>, id: &str, to: &str) -> Result
     if dest.exists() {
         return Err(format!("{} already exists. Rename or remove it first.", dunce::simplified(&dest).display()));
     }
-    let total = library::dir_size(&from);
+    // The old folder is deleted once copied: only one that holds this game
+    // alone (safe_delete.rs, the same checks as an uninstall; KB-0375).
+    let known = crate::safe_delete::Known { games: &games, folders: &folders, home: crate::safe_delete::home(), release_list: None, downloaded: Vec::new() };
+    let from_disk = dunce::canonicalize(&from).map_err(|e| e.to_string())?;
+    let found = crate::safe_delete::guard(&known, &game, &[game.id.as_str()], &from_disk).map_err(|why| why.replace("so Kryoto deletes nothing in it.", "so Kryoto does not move it."))?;
+    let total: u64 = found.iter().map(|(_, size)| size).sum();
     if let Some((_, free)) = disk_space(&target_root) {
         if free < total && drive_of(&target_root) != drive_of(&from) {
             return Err(format!(
@@ -629,6 +854,16 @@ async fn move_game<R: Runtime>(app: &AppHandle<R>, id: &str, to: &str) -> Result
     })
     .await
     .map_err(|e| e.to_string())? };
+    // The originals its add-ons keep sit beside the folder, under its name.
+    let (from_c, dest_c) = (from.clone(), dest.clone());
+    let carried = tauri::async_runtime::spawn_blocking(move || crate::addons::carry_backups(&from_c, &dest_c)).await.map_err(|e| e.to_string())?;
+    let leftover = match carried {
+        Ok(()) => leftover,
+        Err(e) => {
+            let note = format!("{e}, so taking an add-on out may leave some of the game's files missing.");
+            Some(leftover.map_or_else(|| format!("Moved. {note}"), |l| format!("{l} {note}")))
+        }
+    };
     if let Some(note) = &leftover {
         crate::logging::warn("storage", &format!("moving {id}: {note}"));
     }
@@ -639,9 +874,42 @@ async fn move_game<R: Runtime>(app: &AppHandle<R>, id: &str, to: &str) -> Result
     Ok(())
 }
 
+/// The folder a Move takes: the game's own folder, or for a game added from
+/// elsewhere its whole own folder. Refused while a repair from another
+/// Kryoto, which the busy set cannot see, is changing it: the copy would take
+/// its half-written files along.
+fn move_source(games: &[LibraryGame], folders: &[String], game: &LibraryGame) -> Result<PathBuf, String> {
+    let from = match game_folder(folders, game) {
+        Some(from) if holds_other_games(games, &[game.id.as_str()], &from) => return Err(NOT_OWN.into()),
+        Some(from) => from,
+        None => outside_root(games, folders, game)?,
+    };
+    crate::busy::idle(&[&from, Path::new(&game.install_dir)])?;
+    // Whatever found it, only a folder that is the game's own moves (KB-0375):
+    // `guard` in `move_game` says nothing else of the library's is in it,
+    // this says nothing else at all is.
+    match PathBuf::from(&game.install_dir).canonicalize() {
+        Ok(dir) if is_own_top(game, &from, &dir) => Ok(from),
+        _ => Err(NOT_OWN.into()),
+    }
+}
+
+/// A size in the unit that reads best: "66848.2 GB" was a drive's worth of
+/// terabytes, and a small add-on read "0 MB".
 fn human(bytes: u64) -> String {
-    let gb = bytes as f64 / 1_073_741_824.0;
-    if gb >= 1.0 { format!("{gb:.1} GB") } else { format!("{:.0} MB", bytes as f64 / 1_048_576.0) }
+    const K: f64 = 1024.0;
+    let b = bytes as f64;
+    if b >= K * K * K * K {
+        format!("{:.1} TB", b / (K * K * K * K))
+    } else if b >= K * K * K {
+        format!("{:.1} GB", b / (K * K * K))
+    } else if b >= K * K {
+        format!("{:.0} MB", b / (K * K))
+    } else if b >= K {
+        format!("{:.0} KB", b / K)
+    } else {
+        format!("{bytes} B")
+    }
 }
 
 /// `human`, for the other modules' messages and logs.
@@ -687,7 +955,10 @@ pub fn check_download_room(archive_dir: &Path, library: &Path, archive_left: u64
                 if listed.is_some() { " as kryo.to lists it" } else { ", taken as the archive size" },
             ),
         );
-        return check_room(library, needed, what);
+        // Said plainly when the download and the game must sit side by side:
+        // a player with "500 GB free" read the bare total as a wrong reading
+        // (KB-0329).
+        return check_room(library, needed, what).map_err(|e| if in_place { e } else { side_by_side(library, needed, archive_total, unpacked, what) });
     }
     check_room(archive_dir, archive_left, what)?;
     check_room(library, unpacked, what)
@@ -699,6 +970,35 @@ pub fn check_download_room(archive_dir: &Path, library: &Path, archive_left: u64
 /// solid blocks: 82 in a 3.6 GB one at its default level).
 fn in_place_extra(archive: u64) -> u64 {
     (3 << 29) + archive / 50
+}
+
+/// "Not enough space" for a game unpacked the usual way on the drive that
+/// holds its download: 7-Zip writes the game beside the download, so the
+/// drive needs room for both at once. Names the drive and both sizes.
+fn side_by_side(folder: &Path, needed: u64, archive: u64, game: u64, what: &str) -> String {
+    let free = disk_space(folder).map(|(_, f)| human(f)).unwrap_or_else(|| "less".into());
+    format!(
+        "Not enough space on {drive} for {what}: it is unpacked with 7-Zip (the standard unpacker), which needs the download ({}) and the game ({}) on {drive} at the same time, about {} in all, and {free} is free. Free some space or choose another folder, then press Retry.",
+        human(archive),
+        human(game),
+        human(needed),
+        drive = drive_of(folder),
+    )
+}
+
+/// Before 7-Zip unpacks a download that is already on `folder`'s drive (the
+/// usual way, after unpacking in place stood aside): room for the game beside
+/// it. The download is kept, so Retry needs no new download.
+pub fn check_room_beside(folder: &Path, game: u64, archive: u64, what: &str) -> Result<(), String> {
+    check_room(folder, game, what).map_err(|_| {
+        let free = disk_space(folder).map(|(_, f)| human(f)).unwrap_or_else(|| "less".into());
+        format!(
+            "Not enough space on {drive} for {what}: 7-Zip (the standard unpacker) writes the game ({}) beside its download ({}), which stays on {drive} until it is done, and {free} is free. The download is kept: free some space or choose another folder, then press Retry.",
+            human(game),
+            human(archive),
+            drive = drive_of(folder),
+        )
+    })
 }
 
 /// Before a download lands: is there room for the archive and what it unpacks
@@ -721,6 +1021,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn sizes_read_in_the_unit_that_fits() {
+        assert_eq!(human(140), "140 B");
+        assert_eq!(human(3 * 1024), "3 KB");
+        assert_eq!(human(25 * 1024 * 1024), "25 MB");
+        assert_eq!(human(3 * 1024 * 1024 * 1024 / 2), "1.5 GB");
+        // 64 TiB claimed by a host: it read "65536.0 GB".
+        assert_eq!(human(64 * 1024u64.pow(4)), "64.0 TB");
+    }
+
+    #[test]
     fn unpacking_in_place_needs_room_for_the_game_not_twice() {
         // KB-0319: 159 GB on 219 GB free was refused with HatchZip on.
         let dir = std::env::temp_dir();
@@ -739,6 +1049,21 @@ mod tests {
         assert!(check_download_room(&dir, &dir, archive / 4, archive, Some(archive / 10 * 11), true, "a game").is_ok());
         // A listing far under the archive is ignored.
         assert!(check_download_room(&dir, &dir, archive, archive, Some(1), true, "a game").is_ok());
+    }
+
+    /// KB-0329: when the download and the game must sit side by side, the
+    /// message says so, names the drive and both sizes, and says what 7-Zip is.
+    #[test]
+    fn room_for_both_says_both_and_the_drive() {
+        let dir = std::env::temp_dir();
+        let Some((_, free)) = disk_space(&dir) else { return };
+        let archive = free / 10 * 6;
+        let e = check_download_room(&dir, &dir, archive, archive, None, false, "a game").unwrap_err();
+        assert!(e.starts_with(&format!("Not enough space on {}", drive_of(&dir))), "{e}");
+        assert!(e.contains("7-Zip (the standard unpacker)") && e.contains("at the same time") && e.contains(&human(archive)), "{e}");
+        let e = check_room_beside(&dir, free + (1 << 30), archive, "a game").unwrap_err();
+        assert!(e.starts_with("Not enough space on") && e.contains("beside its download") && e.contains("The download is kept"), "{e}");
+        assert!(check_room_beside(&dir, 1, archive, "a game").is_ok());
     }
 
     #[test]
@@ -876,18 +1201,340 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    /// A library entry called `title` at `dir`.
+    fn titled(title: &str, dir: &Path) -> LibraryGame {
+        LibraryGame { id: title.to_lowercase(), title: title.into(), install_dir: dir.to_string_lossy().into_owned(), ..Default::default() }
+    }
+
+    /// Kryoto's install record at `at`, listing `files` (relative to it).
+    fn record_at(at: &Path, files: &[&str]) {
+        let files: std::collections::BTreeMap<String, kryoto_repair::community::Stamp> =
+            files.iter().map(|f| (f.to_string(), kryoto_repair::community::Stamp { size: 1, modified_ms: 0 })).collect();
+        let record = crate::community_offer::ReleaseRecord { version: Some("1.0".into()), source: None, at: 1, files, unpacked: true };
+        std::fs::write(at.join(crate::community_offer::RELEASE_RECORD), serde_json::to_vec(&record).unwrap()).unwrap();
+    }
+
+    /// The marker Kryoto writes for `game` in its folder.
+    fn marker_at(at: &Path, game: &LibraryGame) {
+        std::fs::write(at.join(crate::library::MARKER), serde_json::to_vec(game).unwrap()).unwrap();
+    }
+
     #[test]
     fn a_game_folder_is_the_first_folder_under_the_library() {
         let root = std::env::temp_dir().join("kryoto-storage-test");
+        let _ = std::fs::remove_dir_all(&root);
         let deep = root.join("Hades").join("bin");
         std::fs::create_dir_all(&deep).unwrap();
         let folders = vec![root.to_string_lossy().into_owned()];
-        let found = game_folder(&folders, &deep.to_string_lossy()).unwrap();
+        // D:\Kryoto Games\Hades\bin: Hades is named for it and holds nothing else.
+        let found = game_folder(&folders, &titled("Hades", &deep)).unwrap();
         assert_eq!(found, root.canonicalize().unwrap().join("Hades"));
         // The library folder itself is never a game's folder.
-        assert!(game_folder(&folders, &root.to_string_lossy()).is_none());
-        assert!(game_folder(&folders, &std::env::temp_dir().to_string_lossy()).is_none());
+        assert!(game_folder(&folders, &titled("Hades", &root)).is_none());
+        assert!(game_folder(&folders, &titled("Hades", &std::env::temp_dir())).is_none());
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// KB-0375, the hole left after the first fix: library `D:\`, the game in
+    /// `D:\Games\Foo`, `D:\Games` also holding unrelated folders with no
+    /// marker. The first folder (`Games`) is not the game's: a move takes only
+    /// the game, and an update goes into the game's own folder.
+    #[test]
+    fn a_game_in_a_container_of_unmarked_folders_is_only_its_own_folder() {
+        let root = std::env::temp_dir().join(format!("kryoto-storage-container-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let games_dir = root.join("Games");
+        let (foo, photos, notes) = (games_dir.join("Foo"), games_dir.join("Photos"), games_dir.join("notes.txt"));
+        std::fs::create_dir_all(foo.join("bin")).unwrap();
+        std::fs::create_dir_all(&photos).unwrap();
+        std::fs::write(photos.join("a.jpg"), b"x").unwrap();
+        std::fs::write(&notes, b"x").unwrap();
+        std::fs::write(foo.join("Foo.exe"), b"x").unwrap();
+        let folders = vec![root.to_string_lossy().into_owned()];
+        let canon = |p: &Path| p.canonicalize().unwrap();
+        let game = titled("Foo", &foo);
+        // No marker, no record: the game's install folder itself.
+        assert_eq!(game_folder(&folders, &game), Some(canon(&foo)));
+        // With its record (a download): the same, never Games.
+        record_at(&foo, &["Foo.exe"]);
+        assert_eq!(game_folder(&folders, &game), Some(canon(&foo)));
+        // Its root a level down (Foo\bin) with the record at Foo listing it: Foo.
+        let deeper = titled("Foo", &foo.join("bin"));
+        record_at(&foo, &["Foo.exe", "bin/Foo.exe"]);
+        assert_eq!(game_folder(&folders, &deeper), Some(canon(&foo)));
+        // Only the marker, at Foo: Foo.
+        std::fs::remove_file(foo.join(crate::community_offer::RELEASE_RECORD)).unwrap();
+        marker_at(&foo, &deeper);
+        assert_eq!(game_folder(&folders, &deeper), Some(canon(&foo)));
+        // A marker of another game does not count as this one's.
+        marker_at(&foo, &titled("Other", &foo));
+        assert_eq!(game_folder(&folders, &deeper), Some(canon(&foo.join("bin"))));
+        // Games is named for nothing, and even named for the game it holds more.
+        let games_named = titled("Games", &foo);
+        assert_eq!(game_folder(&folders, &games_named), Some(canon(&foo)));
+
+        // The update's destination is the game's own folder.
+        let s = crate::settings::Settings { library_dir: root.to_string_lossy().into_owned(), ..Default::default() };
+        let entry = LibraryGame { slug: Some("foo".into()), ..game.clone() };
+        let item = crate::downloads::Download { slug: Some("foo".into()), ..Default::default() };
+        let dest = crate::downloads::install_dest_for_tests(std::slice::from_ref(&entry), &s, &item, "Foo");
+        assert_eq!(canon(&dest), canon(&foo));
+
+        // A move takes only the game: the folder it would move is Foo, and
+        // Games is never the game's own by these rules.
+        assert!(is_own_top(&game, &canon(&foo), &canon(&foo)));
+        assert!(!is_own_top(&game, &canon(&games_dir), &canon(&foo)));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// The first folder is a wrapper of this one game: it carries the game's
+    /// record or marker at its top, or holds nothing but the way down (and
+    /// files the record lists).
+    #[test]
+    fn a_wrapper_folder_of_one_game_is_its_folder() {
+        let root = std::env::temp_dir().join(format!("kryoto-storage-wrapper-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let folders = vec![root.to_string_lossy().into_owned()];
+        let canon = |p: &Path| p.canonicalize().unwrap();
+        // A download: Library\Celeste\Celeste (the archive's own top folder).
+        let outer = root.join("Celeste");
+        let inner = outer.join("Celeste");
+        std::fs::create_dir_all(&inner).unwrap();
+        std::fs::write(inner.join("Celeste.exe"), b"x").unwrap();
+        let game = titled("Celeste", &inner);
+        record_at(&inner, &["Celeste.exe"]);
+        marker_at(&inner, &game);
+        assert_eq!(game_folder(&folders, &game), Some(canon(&outer)));
+        // Something of the player's beside it: no longer only the way down.
+        std::fs::write(outer.join("mine.txt"), b"x").unwrap();
+        assert_eq!(game_folder(&folders, &game), Some(canon(&inner)));
+        // ...unless the game's record at the top lists it.
+        record_at(&outer, &["mine.txt", "Celeste/Celeste.exe"]);
+        assert_eq!(game_folder(&folders, &game), Some(canon(&outer)));
+        // Its marker at the top, whatever the folder is called.
+        let other = root.join("Stuff").join("Game");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(root.join("Stuff").join("readme.txt"), b"x").unwrap();
+        let g = titled("Hollow", &other);
+        assert_eq!(game_folder(&folders, &g), Some(canon(&other)));
+        marker_at(&root.join("Stuff"), &g);
+        assert_eq!(game_folder(&folders, &g), Some(canon(&root.join("Stuff"))));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A game right under the library folder is its own folder.
+    #[test]
+    fn a_game_directly_under_the_library_is_its_folder() {
+        let root = std::env::temp_dir().join(format!("kryoto-storage-direct-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let foo = root.join("Foo");
+        std::fs::create_dir_all(&foo).unwrap();
+        std::fs::create_dir_all(root.join("Bar")).unwrap();
+        let folders = vec![root.to_string_lossy().into_owned()];
+        assert_eq!(game_folder(&folders, &titled("Foo", &foo)), Some(foo.canonicalize().unwrap()));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A Move during a repair from another Kryoto copied its half-written
+    /// files along: refused with the repair lock's words, and nothing moves.
+    #[test]
+    fn a_game_another_change_has_locked_does_not_move() {
+        let root = std::env::temp_dir().join(format!("kryoto-storage-locked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let foo = root.join("Foo");
+        std::fs::create_dir_all(&foo).unwrap();
+        std::fs::write(foo.join("game.exe"), b"exe").unwrap();
+        let folders = vec![root.to_string_lossy().into_owned()];
+        let game = titled("Foo", &foo);
+        let games = vec![game.clone()];
+        assert_eq!(move_source(&games, &folders, &game), Ok(foo.canonicalize().unwrap()));
+        let lock = kryoto_repair::journal::lock(&foo).unwrap();
+        assert!(move_source(&games, &folders, &game).unwrap_err().starts_with("Kryoto is changing this game's files"));
+        assert!(foo.join("game.exe").is_file());
+        drop(lock);
+        assert!(move_source(&games, &folders, &game).is_ok());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Out of `bin` only into a folder that is plainly the game's: a hand-added
+    /// game at `X:\Stuff\bin` with the player's other files in `Stuff` is not
+    /// moved, nor its update placed, as `Stuff`.
+    #[test]
+    fn a_game_outside_the_library_climbs_out_of_bin_only_into_its_own_folder() {
+        let root = std::env::temp_dir().join(format!("kryoto-storage-outside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let stuff = root.join("Place").join("Stuff");
+        let bin = stuff.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let game = titled("Stuff", &bin);
+        let games = vec![game.clone()];
+        let dirs = game_dirs(&games);
+        let canon = |p: &Path| p.canonicalize().unwrap();
+        assert_eq!(outside_root_in(&games, &dirs, &[], None, &game), Ok(canon(&stuff)));
+        std::fs::write(stuff.join("holiday.mp4"), b"x").unwrap();
+        assert_eq!(outside_root_in(&games, &dirs, &[], None, &game), Err(NOT_OWN.to_string()));
+        marker_at(&stuff, &game);
+        assert_eq!(outside_root_in(&games, &dirs, &[], None, &game), Ok(canon(&stuff)));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// With D:\Games and D:\Games\Kryoto both library folders, uninstalling a
+    /// game in the second deleted all of D:\Games\Kryoto.
+    #[test]
+    fn a_game_folder_is_under_the_innermost_library_folder() {
+        let root = std::env::temp_dir().join("kryoto-storage-nested-test");
+        let _ = std::fs::remove_dir_all(&root);
+        let inner = root.join("Kryoto");
+        let hades = inner.join("Hades").join("bin");
+        let other = root.join("Other");
+        let steam_library = root.join("Steam").join("Library");
+        let celeste = root.join("Steam").join("common").join("Celeste");
+        for dir in [&hades, &other, &steam_library, &celeste] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let text = |p: &Path| p.to_string_lossy().into_owned();
+        let canon = |p: &Path| p.canonicalize().unwrap();
+        // Both orders: the default comes first, and it can be the outer or the inner one.
+        for folders in [vec![text(&root), text(&inner), text(&steam_library)], vec![text(&steam_library), text(&inner), text(&root)]] {
+            assert_eq!(game_folder(&folders, &titled("Hades", &hades)), Some(canon(&inner).join("Hades")));
+            assert_eq!(game_folder(&folders, &titled("Other", &other)), Some(canon(&root).join("Other")));
+            // Steam holds a library folder: it is not this game's to delete.
+            assert_eq!(game_folder(&folders, &titled("Celeste", &celeste)), None);
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// KB-0375: games moved into `Games\` under a drive-root library folder
+    /// and found again a level down. Each one's folder is its own, not
+    /// `Games`; a game whose root is a level down in its own folder (`bin`)
+    /// still has the folder above.
+    #[test]
+    fn a_game_found_a_level_down_beside_other_games_is_its_own_folder() {
+        let root = std::env::temp_dir().join(format!("kryoto-storage-beside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (foo, bar, hades) = (root.join("Games").join("Foo"), root.join("Games").join("Bar"), root.join("Hades").join("bin"));
+        for d in [&foo, &bar, &hades] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let (foo_g, bar_g, hades_g) = (titled("Foo", &foo), titled("Bar", &bar), titled("Hades", &hades));
+        marker_at(&foo, &foo_g);
+        let folders = vec![root.to_string_lossy().into_owned()];
+        let canon = |p: &Path| p.canonicalize().unwrap();
+        // Alone in Games it is still Foo: Games is not named for it, and from
+        // 0.4.0 a folder that only might be a wrapper is not taken for one.
+        assert_eq!(game_folder(&folders, &foo_g), Some(canon(&foo)));
+        marker_at(&bar, &bar_g);
+        assert_eq!(game_folder(&folders, &foo_g), Some(canon(&foo)));
+        assert_eq!(game_folder(&folders, &bar_g), Some(canon(&bar)));
+        marker_at(&hades, &hades_g);
+        assert_eq!(game_folder(&folders, &hades_g), Some(canon(&root.join("Hades"))));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_folder_two_games_share_holds_other_games() {
+        let root = std::env::temp_dir().join("kryoto-storage-shared-test");
+        let _ = std::fs::remove_dir_all(&root);
+        let (shared, solo) = (root.join("Shared"), root.join("Solo"));
+        for dir in [shared.join("A"), shared.join("B").join("bin"), solo.clone()] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let game = |id: &str, dir: PathBuf| LibraryGame { id: id.into(), install_dir: dir.to_string_lossy().into_owned(), ..Default::default() };
+        let games = vec![game("a", shared.join("A")), game("b", shared.join("B").join("bin")), game("solo", solo.clone())];
+        let (shared, solo) = (shared.canonicalize().unwrap(), solo.canonicalize().unwrap());
+        assert!(holds_other_games(&games, &["a"], &shared));
+        assert!(!holds_other_games(&games, &["solo"], &solo));
+        // Uninstalled in one go, the two do not keep each other's folder.
+        assert!(!holds_other_games(&games, &["a", "b"], &shared));
+        // Nor does a game its own folder.
+        assert!(!holds_other_games(&games[..1], &["a"], &shared));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Settings > Storage listed a game in D:\Games\Kryoto under D:\Games, and
+    /// would not let D:\Games go while D:\Games\Kryoto had games.
+    #[test]
+    fn a_game_counts_in_the_innermost_library_folder_only() {
+        let root = std::env::temp_dir().join("kryoto-storage-innermost-test");
+        let _ = std::fs::remove_dir_all(&root);
+        let inner = root.join("Kryoto");
+        let hades = inner.join("Hades");
+        std::fs::create_dir_all(&hades).unwrap();
+        let (root, inner, hades) = (root.canonicalize().unwrap(), inner.canonicalize().unwrap(), hades.canonicalize().unwrap());
+        let games = vec![LibraryGame { id: "hades".into(), install_dir: hades.to_string_lossy().into_owned(), ..Default::default() }];
+        for (roots, outer_at, inner_at) in [(vec![Some(root.clone()), Some(inner.clone())], 0, 1), (vec![Some(inner.clone()), Some(root.clone())], 1, 0)] {
+            assert_eq!(innermost_root(&roots, &hades), Some(inner_at));
+            assert_eq!(games_in(&roots, outer_at, &games), 0);
+            assert_eq!(games_in(&roots, inner_at, &games), 1);
+            // A game right in a library folder has no folder of its own there.
+            let loose = [LibraryGame { id: "loose".into(), install_dir: inner.to_string_lossy().into_owned(), ..Default::default() }];
+            assert_eq!(games_in(&roots, outer_at, &loose), 0);
+            assert_eq!(games_in(&roots, inner_at, &loose), 0);
+        }
+        // A library folder that is not there holds nothing.
+        assert_eq!(innermost_root(&[None, Some(root.clone())], &hades), Some(1));
+        // A folder above every library folder is in none of them.
+        assert_eq!(innermost_root(&[Some(inner.clone())], &root), None);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// `own_folder` and `outside_root_in`, on folders worked out beforehand,
+    /// place each game as `game_folder` and `outside_root` do.
+    #[test]
+    fn outside_games_are_placed_from_folders_worked_out_beforehand() {
+        let base = std::env::temp_dir().join("kryoto-storage-once-test");
+        let _ = std::fs::remove_dir_all(&base);
+        let (lib, hydra) = (base.join("Kryoto Games"), base.join("Hydra Games"));
+        for dir in [lib.join("Hades").join("bin"), hydra.join("A").join("bin"), base.join("Solo").join("x64")] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let game = |id: &str, dir: PathBuf| LibraryGame { id: id.into(), install_dir: dir.to_string_lossy().into_owned(), ..Default::default() };
+        let games = vec![
+            game("hades", lib.join("Hades").join("bin")),
+            game("a", hydra.join("A").join("bin")),
+            game("loose", hydra.clone()),
+            game("solo", base.join("Solo").join("x64")),
+            game("gone", base.join("Gone")),
+        ];
+        let dirs = game_dirs(&games);
+        assert!(dirs[4].is_none());
+        let roots = canonical_roots(&[base.join("Missing").to_string_lossy().into_owned(), lib.to_string_lossy().into_owned()]);
+        let canon = |p: PathBuf| p.canonicalize().unwrap();
+        assert_eq!(own_folder(&roots, dirs[0].as_ref().unwrap()), Some((1, canon(lib.join("Hades")))));
+        assert_eq!(own_folder(&roots, dirs[1].as_ref().unwrap()), None);
+        let place = |g: &LibraryGame| outside_root_in(&games, &dirs, &roots, None, g);
+        assert_eq!(place(&games[1]), Ok(canon(hydra.join("A"))));
+        assert_eq!(place(&games[3]), Ok(canon(base.join("Solo"))));
+        // The folder game a is in too, and one that is gone.
+        assert!(place(&games[2]).is_err());
+        assert!(place(&games[4]).is_err());
+        // The library folder itself.
+        assert!(place(&game("lib", lib.clone())).is_err());
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// KB-0375: a whole drive or the home folder is no library folder.
+    #[test]
+    fn a_drive_or_the_home_folder_is_too_wide() {
+        let temp = dunce::canonicalize(std::env::temp_dir()).unwrap();
+        let drive = temp.ancestors().last().unwrap().to_path_buf();
+        assert_eq!(too_wide(&drive, None), Some("a whole drive"));
+        assert_eq!(too_wide(&temp, Some(&temp)), Some("your home folder"));
+        // A folder holding the home folder: on Linux the temp folder's parent
+        // is `/`, a drive, so the home stands one level below the temp folder.
+        let home = temp.join("kryoto-home");
+        assert_eq!(too_wide(&temp, Some(&home)), Some("your home folder"));
+        assert_eq!(too_wide(&temp.join("Kryoto Games"), Some(&temp)), None);
+    }
+
+    /// A typed folder is a whole path without "..": `New\..` is the folder it
+    /// is in, which the check above cannot tell while New is not there.
+    #[test]
+    fn a_typed_folder_is_a_whole_path_without_dot_dot() {
+        let temp = dunce::canonicalize(std::env::temp_dir()).unwrap();
+        assert_eq!(whole_path(&temp.join("Kryoto Games")), Ok(()));
+        assert!(whole_path(Path::new("Kryoto Games")).unwrap_err().contains("whole path"));
+        assert!(whole_path(&temp.join("kryoto-not-there").join("..")).unwrap_err().contains("without \"..\""));
     }
 
     #[test]

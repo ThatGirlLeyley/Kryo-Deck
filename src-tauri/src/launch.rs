@@ -267,6 +267,12 @@ pub struct PlanInput<'a> {
     pub wrappers: Vec<String>,
     /// Linux: environment from Settings; the launch options line still wins.
     pub env: Vec<(String, String)>,
+    /// Linux: DLL overrides for files the release did not ship, joined with
+    /// the release's rather than set through `env`, where the first value
+    /// would replace the online layer's. Used whether or not
+    /// `apply_overrides`, which is about the release's own; the launch
+    /// options line still replaces everything.
+    pub extra_overrides: Option<String>,
 }
 
 pub fn plan(input: &PlanInput) -> Result<LaunchPlan, String> {
@@ -336,10 +342,13 @@ pub fn plan(input: &PlanInput) -> Result<LaunchPlan, String> {
             } else {
                 set_default(&mut env, "WINEPREFIX", &wine_prefix.to_string_lossy());
             }
-            if input.apply_overrides {
-                if let Some(o) = wine_overrides_for(input.source).or_else(|| wine_overrides_from_files(input.install_dir, &exe)) {
-                    set_default(&mut env, "WINEDLLOVERRIDES", o);
-                }
+            let release = if input.apply_overrides {
+                wine_overrides_for(input.source).or_else(|| wine_overrides_from_files(input.install_dir, &exe))
+            } else {
+                None
+            };
+            if let Some(o) = join_overrides(release, input.extra_overrides.as_deref()) {
+                set_default(&mut env, "WINEDLLOVERRIDES", &o);
             }
         }
         chain.push(exe.to_string_lossy().into_owned());
@@ -351,6 +360,34 @@ pub fn plan(input: &PlanInput) -> Result<LaunchPlan, String> {
         (PathBuf::from(&chain[0]), chain[1..].to_vec())
     };
     Ok(LaunchPlan { program, lead_args, game_args, env, cwd, exe })
+}
+
+/// The release's overrides followed by the extra ones it does not already
+/// name. For a dll both name the release's entry is kept: the online layer
+/// stops working without its own setting, and `compat::steam_client_for`
+/// looks for its names in the result. An entry with no `=` is left out:
+/// Wine skips it, but written back as `name=` it would turn that dll off.
+/// None when neither has any.
+fn join_overrides(release: Option<&str>, extra: Option<&str>) -> Option<String> {
+    let mut taken: Vec<String> = Vec::new();
+    let mut out: Vec<String> = Vec::new();
+    for part in [release, extra].into_iter().flatten().flat_map(|v| v.split(';')) {
+        let Some((names, mode)) = part.trim().split_once('=') else {
+            continue;
+        };
+        // Wine takes several dlls before one `=`: keep the ones not set yet.
+        let names: Vec<&str> = names
+            .split(',')
+            .map(str::trim)
+            .filter(|n| !n.is_empty() && !taken.contains(&n.to_ascii_lowercase()))
+            .collect();
+        if names.is_empty() {
+            continue;
+        }
+        taken.extend(names.iter().map(|n| n.to_ascii_lowercase()));
+        out.push(format!("{}={mode}", names.join(",")));
+    }
+    (!out.is_empty()).then(|| out.join(";"))
 }
 
 /// An explicit value in the launch options line wins over ours.
@@ -404,45 +441,79 @@ pub fn clean_appimage_env(cmd: &mut std::process::Command) {
     let _ = cmd;
 }
 
+/// The variables an AppImage's start script points into itself.
+pub const APPIMAGE_VARS: [&str; 24] = [
+    "PATH",
+    "LD_LIBRARY_PATH",
+    "LD_PRELOAD",
+    "PYTHONHOME",
+    "PYTHONPATH",
+    "PERLLIB",
+    "PERL5LIB",
+    "GIO_EXTRA_MODULES",
+    "GIO_MODULE_DIR",
+    "GI_TYPELIB_PATH",
+    "GSETTINGS_SCHEMA_DIR",
+    "GDK_PIXBUF_MODULE_FILE",
+    "QT_PLUGIN_PATH",
+    "QT_QPA_PLATFORM_PLUGIN_PATH",
+    "GTK_PATH",
+    "GTK_EXE_PREFIX",
+    "GTK_DATA_PREFIX",
+    "XDG_DATA_DIRS",
+    "GST_PLUGIN_PATH",
+    "GST_PLUGIN_SYSTEM_PATH",
+    // The AppImage's own GStreamer plugins (bundleMediaFramework, KB-0292):
+    // Wine and Proton play game videos through the system's.
+    "GST_PLUGIN_PATH_1_0",
+    "GST_PLUGIN_SYSTEM_PATH_1_0",
+    "GST_PLUGIN_SCANNER",
+    "GST_PLUGIN_SCANNER_1_0",
+];
+
+/// A folder inside some AppImage as it runs: its FUSE mount
+/// (`/tmp/.mount_Kryoto1a2B3c`), or where it unpacked itself on a PC without
+/// FUSE (`/tmp/appimage_extracted_<hash>`, `squashfs-root`).
+pub fn in_an_appimage(path: &Path) -> bool {
+    path.components().any(|c| {
+        let name = c.as_os_str().to_string_lossy();
+        name.starts_with(".mount_") || name.starts_with("appimage_extracted_") || name == "squashfs-root"
+    })
+}
+
+/// One of `APPIMAGE_VARS` without what another copy of the AppImage left in
+/// it. `None`: nothing of the kind in it. `Some(None)`: nothing else in it.
+///
+/// After an in-app update the new copy is started by the old one and takes
+/// its environment with it: the new AppImage puts its own folders in front,
+/// and the old copy's stay behind them (its bundled libraries, Python and
+/// Perl). Everything this app cleans for a game or a tool is "under this
+/// AppImage's folder", so the old copy's entries passed straight through to
+/// Wine, Proton and umu, which do not start on another distro's libraries
+/// and Python (KB-0311 measured that for curl and python3): every game ended
+/// with exit code 1 until Kryoto was started fresh (KB-0327).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn without_old_copies(value: &std::ffi::OsStr, current: Option<&Path>) -> Option<Option<std::ffi::OsString>> {
+    let paths: Vec<_> = std::env::split_paths(value).collect();
+    let old = |p: &PathBuf| in_an_appimage(p) && !current.is_some_and(|root| p.starts_with(root));
+    if !paths.iter().any(old) {
+        return None;
+    }
+    let kept: Vec<_> = paths.into_iter().filter(|p| !old(p)).collect();
+    Some(if kept.is_empty() { None } else { std::env::join_paths(kept).ok() })
+}
+
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn apply_appimage_env(cmd: &mut std::process::Command, root: &Path, vars: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>) {
     if !root.is_absolute() {
         return;
     }
     for (key, value) in vars {
-        if !matches!(
-            key.to_str(),
-            Some(
-                "PATH"
-                    | "LD_LIBRARY_PATH"
-                    | "LD_PRELOAD"
-                    | "PYTHONHOME"
-                    | "PYTHONPATH"
-                    | "GIO_EXTRA_MODULES"
-                    | "GIO_MODULE_DIR"
-                    | "GI_TYPELIB_PATH"
-                    | "GSETTINGS_SCHEMA_DIR"
-                    | "QT_PLUGIN_PATH"
-                    | "QT_QPA_PLATFORM_PLUGIN_PATH"
-                    | "GTK_PATH"
-                    | "GTK_EXE_PREFIX"
-                    | "GTK_DATA_PREFIX"
-                    | "XDG_DATA_DIRS"
-                    | "PERL5LIB"
-                    | "GST_PLUGIN_PATH"
-                    | "GST_PLUGIN_SYSTEM_PATH"
-                    // The AppImage's own GStreamer plugins (bundleMediaFramework, KB-0292):
-                    // Wine and Proton play game videos through the system's.
-                    | "GST_PLUGIN_PATH_1_0"
-                    | "GST_PLUGIN_SYSTEM_PATH_1_0"
-                    | "GST_PLUGIN_SCANNER"
-                    | "GST_PLUGIN_SCANNER_1_0"
-            )
-        ) {
+        if !key.to_str().is_some_and(|k| APPIMAGE_VARS.contains(&k)) {
             continue;
         }
         let paths: Vec<_> = std::env::split_paths(&value).collect();
-        let kept: Vec<_> = paths.iter().filter(|p| !p.starts_with(root) && !crate::appimage_tls::is_ours(p)).collect();
+        let kept: Vec<_> = paths.iter().filter(|p| !p.starts_with(root) && !crate::appimage_tls::is_ours(p) && !in_an_appimage(p)).collect();
         if kept.len() == paths.len() {
             continue;
         }
@@ -477,6 +548,7 @@ mod tests {
             umu: None,
             wrappers: Vec::new(),
             env: Vec::new(),
+            extra_overrides: None,
         }
     }
 
@@ -540,6 +612,8 @@ mod tests {
 
     #[cfg(not(windows))]
     fn check_forwarded_args(line: &str, expected: &[&str]) {
+        // The handoff tests' Stop ends anything new run from this folder.
+        let _turn = crate::handoff::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
         let exe = std::env::current_exe().unwrap();
         // libtest's --skip takes a value just like a game's --profile. Using
         // it lets the same executable inspect the actual child process argv.
@@ -611,6 +685,39 @@ mod tests {
         assert_eq!(env["WINEPREFIX"], "/data/prefixes/captain-hardcore");
         assert_eq!(env["GAMEID"], "umu-default");
         assert_eq!(env["PROTONPATH"], "/opt/GE-Proton9");
+    }
+
+    #[test]
+    fn extra_overrides_join_the_release_ones_and_the_release_keeps_its_dlls() {
+        let mut i = input(None, "", false);
+        i.extra_overrides = Some("winhttp=n,b;STEAM_API64=b".into());
+        let p = plan(&i).unwrap();
+        let env: std::collections::HashMap<_, _> = p.env.iter().cloned().collect();
+        assert_eq!(env["WINEDLLOVERRIDES"], "steam_api64=n,b;steam_api=n,b;kryotoO=n,b;kryotoO32=n,b;photon_universal=n,b;winhttp=n,b");
+        // Proton still gets Steam's client files for the online layer.
+        let mut env = p.env.clone();
+        assert!(crate::compat::steam_client_for(&mut env, Path::new("/nonexistent-home")).is_some());
+        // A release with none: the extra ones alone, also with the switch off.
+        i.source = Some("Steam + gbe_fork");
+        i.extra_overrides = Some("winhttp,version=n,b;winhttp=b".into());
+        let env: std::collections::HashMap<_, _> = plan(&i).unwrap().env.into_iter().collect();
+        assert_eq!(env["WINEDLLOVERRIDES"], "winhttp,version=n,b");
+        // An entry with no `=` is dropped, not turned into one that turns the dll off.
+        i.extra_overrides = Some("dinput8;winhttp=n,b;".into());
+        let env: std::collections::HashMap<_, _> = plan(&i).unwrap().env.into_iter().collect();
+        assert_eq!(env["WINEDLLOVERRIDES"], "winhttp=n,b");
+        i.extra_overrides = Some("dinput8".into());
+        assert!(!plan(&i).unwrap().env.iter().any(|(k, _)| k == "WINEDLLOVERRIDES"));
+        i.extra_overrides = Some("winhttp,version=n,b;winhttp=b".into());
+        i.source = Some("Steam + Kryoto Online");
+        i.apply_overrides = false;
+        let env: std::collections::HashMap<_, _> = plan(&i).unwrap().env.into_iter().collect();
+        assert_eq!(env["WINEDLLOVERRIDES"], "winhttp,version=n,b");
+        // The player's own line still replaces everything.
+        i.apply_overrides = true;
+        i.launch_options = r#"WINEDLLOVERRIDES="winmm=n,b" %command%"#;
+        let env: std::collections::HashMap<_, _> = plan(&i).unwrap().env.into_iter().collect();
+        assert_eq!(env["WINEDLLOVERRIDES"], "winmm=n,b");
     }
 
     #[test]
@@ -704,6 +811,42 @@ mod tests {
         assert_eq!(cmd.get_envs().find(|(k, _)| *k == "PYTHONHOME").unwrap().1, Some(std::ffi::OsStr::new("explicit-player-setting")));
     }
 
+    /// KB-0327: an update's relaunch hands the old AppImage's folders to the
+    /// new copy; they are dropped at the start and never reach a game.
+    #[test]
+    fn another_copys_appimage_folders_are_dropped() {
+        // Under the temp folder, so the paths are absolute on every system.
+        let tmp = std::env::temp_dir();
+        let (new, old, unpacked, system) = (tmp.join(".mount_KryotoNEW"), tmp.join(".mount_KryotoOLD"), tmp.join("appimage_extracted_0a1b2c"), tmp.join("usr"));
+        let join = |parts: &[PathBuf]| std::env::join_paths(parts).unwrap();
+        // The old copy's entries go, the current copy's and the system's stay.
+        let value = join(&[new.join("usr/lib"), old.join("usr/lib"), system.join("lib")]);
+        assert_eq!(without_old_copies(&value, Some(&new)), Some(Some(join(&[new.join("usr/lib"), system.join("lib")]))));
+        // A PC without FUSE unpacks the AppImage instead of mounting it.
+        let value = join(&[unpacked.join("usr/bin"), system.join("bin")]);
+        assert_eq!(without_old_copies(&value, Some(&new)), Some(Some(join(&[system.join("bin")]))));
+        // A single path into the old copy (PYTHONHOME): the variable goes.
+        assert_eq!(without_old_copies(old.join("usr").as_os_str(), Some(&new)), Some(None));
+        // Nothing of the kind: left exactly as it is.
+        assert_eq!(without_old_copies(&join(&[system.join("local/bin"), system.join("bin"), tmp.join("me/.mount/bin")]), Some(&new)), None);
+        assert_eq!(without_old_copies(&join(&[new.join("usr/bin"), system.join("bin")]), Some(&new)), None);
+        // The .deb or .rpm started by an AppImage: no folder of its own.
+        assert_eq!(without_old_copies(&join(&[old.join("usr/lib")]), None), Some(None));
+
+        // And whatever is still there when a game starts is dropped then too.
+        let mut cmd = std::process::Command::new("unused");
+        let vars = vec![
+            ("LD_LIBRARY_PATH".into(), join(&[new.join("usr/lib"), old.join("usr/lib")])),
+            ("PYTHONHOME".into(), old.join("usr").into_os_string()),
+            ("PATH".into(), join(&[unpacked.join("usr/bin"), system.join("bin")])),
+        ];
+        apply_appimage_env(&mut cmd, &new, vars);
+        let env: std::collections::HashMap<_, _> = cmd.get_envs().collect();
+        assert_eq!(env[std::ffi::OsStr::new("LD_LIBRARY_PATH")], None);
+        assert_eq!(env[std::ffi::OsStr::new("PYTHONHOME")], None);
+        assert_eq!(env[std::ffi::OsStr::new("PATH")], Some(system.join("bin").as_os_str()));
+    }
+
     #[test]
     fn launcher_links_are_never_an_exe() {
         assert!(is_url_scheme("link2ea://launchgame/1234?theme=fifa"));
@@ -777,6 +920,7 @@ mod tests {
                 umu: None,
                 wrappers: Vec::new(),
                 env: Vec::new(),
+                extra_overrides: None,
             })
             .unwrap();
             let mut child = command(&p).spawn().unwrap();

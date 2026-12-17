@@ -3,8 +3,8 @@ import { useEffect, useRef, useState } from 'react'
 import { artSrc } from '@/lib/art'
 import { Wand2, Bell, Cloud, Download, FolderInput, HardDrive, Heart, LogOut, MessageCircle, Palette, Package, ScrollText, Shield, SlidersHorizontal, Smartphone, User, ChevronDown } from '@/ui/pixel-icons'
 import { AsciiBar, Button, Caption, Check, Dropdown, Section, Segmented, inputCls } from '@/ui'
-import { errorText, on } from '@/lib/bridge'
-import { displayApi, GAME_LANGUAGES, PLAYER_NAME_MAX, settingsApi, useSettings, type DisplayMode, type DisplayState, PET_MASCOTS, PET_SIZES, type PetMascot, type Settings } from '@/lib/settings'
+import { call, errorText, on } from '@/lib/bridge'
+import { displayApi, GAME_LANGUAGES, PLAYER_NAME_MAX, settingsApi, stillBackgrounds, useDisplayState, useSettings, type DisplayMode, PET_MASCOTS, PET_SIZES, type PetMascot, type Settings } from '@/lib/settings'
 import { isWindowsHost } from '@/lib/library'
 import { browserNavigate, isTauri, mountStore, openBigPicture, openSetup, openStorePage, placeMainStore, STORE_HOME } from '@/lib/window'
 import type { Account } from '@/hooks/useAccount'
@@ -29,6 +29,7 @@ import { VrPane } from '@/settings/VrPane'
 import { Bridge } from '@/library/Bridge'
 import { DiscordPane } from '@/settings/DiscordPane'
 import { GameUpdatesSection } from '@/settings/GameUpdatesSection'
+import { DownloadOrderSection } from '@/settings/DownloadOrderSection'
 import { DefenderSection } from '@/settings/DefenderSection'
 import { anchorId, revealSetting } from '@/lib/settings-links'
 import { useSettled } from '@/hooks/useSettled'
@@ -261,9 +262,14 @@ function DesktopPane({ section, account, reveal }: { section: SettingsSection; a
   const [state, setState] = useState<'idle' | 'saving' | 'saved' | string>('idle')
   const [endpointDraft, setEndpointDraft] = useState(stored?.catalogEndpoint ?? '')
   const timer = useRef<number | undefined>(undefined)
+  // What this page changed and has not saved yet: only these go over what is
+  // saved, so a choice saved elsewhere on the page (where saves are kept, a
+  // notice seen) is not undone by the next switch.
+  const pending = useRef<Partial<Settings>>({})
+  const synced = (saved: Settings) => setS({ ...saved, ...pending.current })
   useEffect(() => {
-    if (stored && (!s || (s.recoveryError && !stored.recoveryError))) setS(stored)
-  }, [stored, s])
+    if (stored) synced(stored)
+  }, [stored])
   useEffect(() => {
     if (stored) setEndpointDraft(stored.catalogEndpoint)
   }, [stored?.catalogEndpoint])
@@ -276,23 +282,20 @@ function DesktopPane({ section, account, reveal }: { section: SettingsSection; a
   const set = <K extends keyof Settings>(k: K, v: Settings[K]) => patch({ [k]: v } as Partial<Settings>)
   const patch = (p: Partial<Settings>) => {
     if (!s) return
-    const next = { ...s, ...p }
-    setS(next)
+    pending.current = { ...pending.current, ...p }
+    setS({ ...s, ...p })
     setState('saving')
     window.clearTimeout(timer.current)
     timer.current = window.setTimeout(() => {
-      // Storage changes its folders straight to disk; keep those.
+      const sent = { ...pending.current }
       void settingsApi
-        .get()
-        .then((latest) =>
-          settingsApi.save({
-            ...next,
-            libraryDir: latest.libraryDir,
-            libraryFolders: latest.libraryFolders,
-            ...('pet' in p || 'petMascot' in p ? {} : { pet: latest.pet, petMascot: latest.petMascot }),
-          }),
-        )
-        .then(() => setState('saved'))
+        .change((latest) => ({ ...latest, ...sent }))
+        .then(() => {
+          // Saved; a field changed again meanwhile is still to go.
+          pending.current = Object.fromEntries(Object.entries(pending.current).filter(([k, v]) => sent[k as keyof Settings] !== v))
+          setState('saved')
+        })
+        // Not saved: still pending, it goes with the next change.
         .catch((e: unknown) => setState(errorText(e)))
     }, 250)
   }
@@ -317,7 +320,7 @@ function DesktopPane({ section, account, reveal }: { section: SettingsSection; a
       .get()
       .then((latest) => settingsApi.save({ ...latest, catalogEndpoint: endpoint }))
       .then((saved) => {
-        setS(saved)
+        synced(saved)
         setEndpointDraft(saved.catalogEndpoint)
         setState('saved')
       })
@@ -342,7 +345,7 @@ function DesktopPane({ section, account, reveal }: { section: SettingsSection; a
         {section === 'storage' ? (
           <>
             <StoragePane onChanged={() => void settingsApi.get().then((v) => setS((cur) => (cur ? { ...cur, libraryDir: v.libraryDir, libraryFolders: v.libraryFolders } : v)))} />
-            <Section title="Bring games in" anchor="find-games" hint="Find games Kryoto installed that your library lost, or bring them over from Steam and Hydra with Bridge.">
+            <Section title="Bring games in" anchor="find-games" hint="Find games Kryoto installed that your library lost, or bring them over from Steam, Playnite, Lutris and Hydra with Bridge.">
               <span className="flex flex-wrap items-center gap-2">
                 <FindGamesButton />
                 <span id={anchorId('bridge')}>
@@ -380,6 +383,7 @@ function DesktopPane({ section, account, reveal }: { section: SettingsSection; a
                 <HatchZipExplainer compact className="pt-3" />
               </details>
             </Section>
+            <DownloadOrderSection settings={s} set={set} />
             <Section title="Connections" hint="More may improve speed if the filehost allows it.">
               <Segmented
                 label="Download connections" value={String(s.connections)}
@@ -400,10 +404,20 @@ function DesktopPane({ section, account, reveal }: { section: SettingsSection; a
                 onChange={(v) => set('speedLimitMb', Number(v))}
               />
             </Section>
+            <Section title="Speed shown in" hint="Internet plans are sold in megabits a second: 100 Mbps is about 12 MB/s.">
+              <Segmented
+                label="Speed shown in" value={s.speedInBits ? 'bits' : 'bytes'}
+                options={[
+                  { value: 'bytes', label: 'MB/s' },
+                  { value: 'bits', label: 'Mbps' },
+                ]}
+                onChange={(v) => set('speedInBits', v === 'bits')}
+              />
+            </Section>
             <Check checked={s.deleteArchives} onChange={(v) => set('deleteArchives', v)} label="Delete the archive once a game is installed" />
             <Check checked={s.notifyDownloads} onChange={(v) => set('notifyDownloads', v)} label="Tell me when a game is ready to play" />
             <GameUpdatesSection settings={s} set={set} />
-            <DebridSection s={s} onSaved={setS} />
+            <DebridSection s={s} onSaved={synced} />
           </>
         ) : null}
         {section === 'general' ? (
@@ -429,6 +443,7 @@ function DesktopPane({ section, account, reveal }: { section: SettingsSection; a
             <Check checked={s.minimizeOnPlay} onChange={(v) => set('minimizeOnPlay', v)} label="Minimize Kryoto while a game runs" />
             <Section title="Desktop pet" hint="Drag it anywhere; right-click it to switch or hide it. It steps aside while a game runs.">
               <Check checked={s.pet} onChange={(v) => set('pet', v)} label="Show the pet on my desktop" />
+              <PetDesktopNote />
               {s.pet ? <Segmented label="Desktop pet" value={s.petMascot} options={PET_MASCOTS.map((m) => ({ value: m.id, label: m.label }))} onChange={(v) => set('petMascot', v)} /> : null}
               {s.pet ? <Segmented label="Size" value={s.petSize ?? 'normal'} options={PET_SIZES.map((z) => ({ value: z.id, label: z.label }))} onChange={(v) => set('petSize', v)} /> : null}
             </Section>
@@ -445,7 +460,7 @@ function DesktopPane({ section, account, reveal }: { section: SettingsSection; a
               <Check checked={s.sharePlaytime} onChange={(v) => set('sharePlaytime', v)} label="Share my play time and Desktop activity with kryo.to" />
             </Section>
             <DiscordPane s={s} patch={patch} />
-            <GraphicsSection />
+            <GraphicsSection s={s} set={set} />
             <SoundsPane />
           </>
         ) : null}
@@ -458,7 +473,7 @@ function DesktopPane({ section, account, reveal }: { section: SettingsSection; a
                 Patchbay: your own servers
               </summary>
               <div className="grid gap-4 pt-5">
-                <PatchbayPane s={s} onSaved={setS} />
+                <PatchbayPane s={s} onSaved={synced} />
               </div>
             </details>
           </>
@@ -599,16 +614,10 @@ const DISPLAY_HINT: Record<DisplayMode, string> = {
  * How the Linux build draws its window (src-tauri/src/display_env.rs). Shown
  * only there; takes effect on the next start.
  */
-function GraphicsSection() {
-  const [state, setState] = useState<DisplayState | null>(null)
+function GraphicsSection({ s, set }: { s: Settings; set: <K extends keyof Settings>(k: K, v: Settings[K]) => void }) {
+  const state = useDisplayState()
   const [picked, setPicked] = useState<DisplayMode | null>(null)
   const [error, setError] = useState<string | null>(null)
-  useEffect(() => {
-    void displayApi
-      .state()
-      .then(setState)
-      .catch(() => setState(null))
-  }, [])
   if (!state) return null
   const mode = picked ?? state.mode
   const choose = (m: DisplayMode) => {
@@ -633,7 +642,23 @@ function GraphicsSection() {
         {state.healed ? 'The last start did not draw its window, so Kryoto switched to Compatible. ' : ''}
         Now: {state.reason}.{picked && picked !== state.mode ? ' Restart Kryoto to use the new setting.' : ''}
       </p>
+      {/* report-A: Mesa's software renderer, whatever the mode asked for. */}
+      {state.drawing === 'cpu' ? (
+        <p className="text-[11px] text-foreground">
+          Drawing on the CPU: the graphics driver is not in use.{state.renderer ? ` WebGL's renderer is ${state.renderer}.` : ''}
+        </p>
+      ) : null}
+      {/* KB-0377: a window that turns black cannot reach this page. Said
+          plainly when WebGL did not get the driver on Automatic and NVIDIA. */}
+      <p className={state.mayStayBlack ? 'text-[11px] text-foreground' : 'text-[11px] text-muted-foreground'}>
+        {state.mayStayBlack ? 'WebGL could not use the NVIDIA driver, so the window may stay black until something moves. ' : ''}
+        Window black or flickering? The tray icon&apos;s menu has Start in compatible graphics, or start Kryoto with{' '}
+        <code className="select-text">--safe-graphics</code>.
+      </p>
       {error ? <p className="text-[11px] text-destructive">{error}</p> : null}
+      {/* report-A: a moving wall costs the processor on every frame. */}
+      <Check checked={stillBackgrounds(s, state)} onChange={(v) => set('stillBackgrounds', v)} label="Still backgrounds" />
+      <p className="text-[11px] text-muted-foreground">The welcome screen&apos;s covers and the Store&apos;s animations hold still. On by itself while drawing on the CPU.</p>
     </Section>
   )
 }
@@ -653,4 +678,14 @@ function BridgeButton() {
       {open ? <Bridge onClose={() => setOpen(false)} /> : null}
     </>
   )
+}
+
+/** Linux, on a tiling desktop: how to let the pet float (system.rs `pet_desktop_note`). */
+function PetDesktopNote() {
+  const [note, setNote] = useState<string | null>(null)
+  useEffect(() => {
+    if (!isTauri()) return
+    void call<string | null>('pet_desktop_note').then(setNote).catch(() => setNote(null))
+  }, [])
+  return note ? <p className="text-xs leading-relaxed text-muted-foreground">{note}</p> : null
 }

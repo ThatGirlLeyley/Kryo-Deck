@@ -65,6 +65,15 @@ pub struct Settings {
     pub connections: u32,
     /// Download speed cap in MB/s; 0 is no cap.
     pub speed_limit_mb: u32,
+    /// Speeds shown in megabits a second (Mbps, as internet plans are sold)
+    /// instead of megabytes a second (suggestion #105). Display only.
+    pub speed_in_bits: bool,
+    /// Where downloads come from first (suggestion #110): mirror hosts by the
+    /// name the resolvers give them (`Pixeldrain`), and `kryoto` for our own
+    /// copy, best first. A build starts from the first one it has, and a
+    /// source that fails hands on to the next one it has. Empty: our copy
+    /// first, then kryo.to's own order, and nothing handed on.
+    pub download_order: Vec<String>,
     /// Optional local or staging Kryo.to origin for development.
     pub catalog_endpoint: String,
     /// Linux: MangoHud's overlay on every Windows game (when it is installed).
@@ -73,6 +82,10 @@ pub struct Settings {
     pub linux_gamemode: bool,
     /// Linux: Proton-GE's FSR upscaling at lower fullscreen resolutions.
     pub linux_fsr: bool,
+    /// Linux: the welcome screen's wall and the Store's animations hold
+    /// still. None until the player picks: then on while drawing on the CPU
+    /// (display_env.rs `still_backgrounds`).
+    pub still_backgrounds: Option<bool>,
     /// Settings written before 0.3 had 8 connections as the default. The first
     /// load after that moves an untouched 8 to the new default of 16, once.
     /// Missing from an old file reads as false (the field's own default, not
@@ -268,10 +281,13 @@ impl Default for Settings {
             share_playtime: true,
             connections: 16,
             speed_limit_mb: 0,
+            speed_in_bits: false,
+            download_order: Vec::new(),
             catalog_endpoint: String::new(),
             linux_mangohud: false,
             linux_gamemode: false,
             linux_fsr: false,
+            still_backgrounds: None,
             connections_v2: true,
             player_name_mode: crate::player_name::Mode::Account,
             player_name: String::new(),
@@ -522,6 +538,34 @@ fn recover_settings_file(target: &std::path::Path, current: Settings) -> Result<
     Ok(settings)
 }
 
+/// Each seen notice once, none from another version's intro or lost-games
+/// look, and at most 64, the newest: every writer adds to the end, so cutting
+/// the end lost the notice just seen and it came back each start.
+fn clean_seen_notices(list: &mut Vec<String>, version: &str) {
+    const CAP: usize = 64;
+    let mut seen = std::collections::HashSet::new();
+    list.retain(|n| seen.insert(n.clone()));
+    let v = version.replace('.', "-");
+    let current = [format!("intro-{v}"), format!("found-games-{v}")];
+    // Another version's intro or lost-games look is never asked about again.
+    list.retain(|n| !(n.starts_with("intro-") || n.starts_with("found-games-")) || current.contains(n));
+    if list.len() > CAP {
+        let extra = list.len() - CAP;
+        list.drain(..extra);
+    }
+}
+
+/// The download order as it is kept: each source once, no blanks.
+fn clean_download_order(order: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for host in order.iter().map(|h| h.trim()).filter(|h| !h.is_empty()) {
+        if !out.iter().any(|o| o.eq_ignore_ascii_case(host)) {
+            out.push(host.to_string());
+        }
+    }
+    out
+}
+
 #[tauri::command(async)]
 pub fn settings_get(app: AppHandle) -> Settings {
     load(&app)
@@ -554,6 +598,7 @@ pub fn settings_save(app: AppHandle, mut settings: Settings) -> Result<Settings,
         settings.cloud_saves_find = "precise".into();
     }
     settings.cloud_saves_keep_local = settings.cloud_saves_keep_local.clamp(1, 20);
+    settings.download_order = clean_download_order(&settings.download_order);
     if !matches!(settings.saves_mode.as_str(), "" | "account" | "local" | "patchbay") {
         settings.saves_mode = String::new();
     }
@@ -584,8 +629,7 @@ pub fn settings_save(app: AppHandle, mut settings: Settings) -> Result<Settings,
         settings.pet_size = "normal".into();
     }
     settings.seen_notices.retain(|n| !n.is_empty() && n.len() <= 40 && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'));
-    settings.seen_notices.dedup();
-    settings.seen_notices.truncate(64);
+    clean_seen_notices(&mut settings.seen_notices, env!("CARGO_PKG_VERSION"));
     if settings.vr_runtime.len() > 80 {
         settings.vr_runtime = String::new();
     }
@@ -614,6 +658,9 @@ pub fn settings_save(app: AppHandle, mut settings: Settings) -> Result<Settings,
     }
     if before.block_ads != settings.block_ads {
         crate::adblock::set_enabled(&app, settings.block_ads);
+    }
+    if before.still_backgrounds != settings.still_backgrounds {
+        crate::store_still(&app, settings.still_backgrounds);
     }
     if before.saves_endpoint != settings.saves_endpoint
         || before.achievements_endpoint != settings.achievements_endpoint
@@ -675,7 +722,33 @@ mod tests {
         std::fs::remove_file(backup).unwrap();
         std::fs::remove_file(path).unwrap();
     }
-    use super::{catalog_endpoint, is_catalog_origin, normalize_catalog_endpoint, read_settings_file, recovery_defaults, recover_settings_file, save_settings_file, Settings, DEFAULT_CATALOG_ENDPOINT};
+    use super::{catalog_endpoint, clean_download_order, clean_seen_notices, is_catalog_origin, normalize_catalog_endpoint, read_settings_file, recovery_defaults, recover_settings_file, save_settings_file, Settings, DEFAULT_CATALOG_ENDPOINT};
+
+    #[test]
+    fn a_full_seen_list_keeps_the_notice_just_seen() {
+        let mut list: Vec<String> = ["setup-0-3-0", "hatchzip", "writeup-nudges-off"].map(String::from).to_vec();
+        for i in 0..31 {
+            list.push(format!("found-games-0-1-{i}"));
+            list.push(format!("intro-0-1-{i}"));
+        }
+        assert_eq!(list.len(), 65);
+        list.push("found-games-0-3-10".into());
+        list.push("intro-0-3-10".into());
+        clean_seen_notices(&mut list, "0.3.10");
+        assert_eq!(list, ["setup-0-3-0", "hatchzip", "writeup-nudges-off", "found-games-0-3-10", "intro-0-3-10"]);
+
+        // Past the cap, the oldest go.
+        let mut list: Vec<String> = (0..70).map(|i| format!("n{i}")).collect();
+        list.push("n3".into());
+        clean_seen_notices(&mut list, "0.3.10");
+        assert_eq!(list.len(), 64);
+        assert_eq!(list.first().map(String::as_str), Some("n6"));
+        assert_eq!(list.last().map(String::as_str), Some("n69"));
+
+        let mut list: Vec<String> = ["a", "b", "a"].map(String::from).to_vec();
+        clean_seen_notices(&mut list, "0.3.10");
+        assert_eq!(list, ["a", "b"]);
+    }
 
     #[test]
     fn the_status_page_is_not_kryo_to_itself() {
@@ -735,5 +808,12 @@ mod tests {
         assert!(is_catalog_origin(&"http://localhost:3000/game/demo".parse().unwrap(), &settings));
         assert!(!is_catalog_origin(&"https://kryo.to/game/demo".parse().unwrap(), &settings));
         assert_eq!(catalog_endpoint(&Settings::default()), DEFAULT_CATALOG_ENDPOINT);
+    }
+
+    #[test]
+    fn the_download_order_keeps_each_source_once() {
+        let order = ["Gofile", " kryoto ", "", "gofile", "Pixeldrain"].map(String::from);
+        assert_eq!(clean_download_order(&order), ["Gofile", "kryoto", "Pixeldrain"]);
+        assert!(Settings::default().download_order.is_empty());
     }
 }

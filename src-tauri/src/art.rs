@@ -71,7 +71,7 @@ fn percent_decode(s: &str) -> Option<String> {
 fn client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
+        crate::net::builder()
             .user_agent(concat!("KryotoDesktop/", env!("CARGO_PKG_VERSION")))
             .timeout(std::time::Duration::from_secs(20))
             .build()
@@ -184,7 +184,7 @@ pub async fn serve<R: Runtime>(app: AppHandle<R>, request: Request<Vec<u8>>) -> 
 static DIRECT: Mutex<Option<HashSet<String>>> = Mutex::new(None);
 
 /// The AppID in a Steam picture's address (`.../apps/<appid>/...`).
-fn steam_app(url: &str) -> Option<&str> {
+pub(crate) fn steam_app(url: &str) -> Option<&str> {
     let (_, rest) = url.split_once("/apps/")?;
     let id = rest.split('/').next()?;
     (!id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())).then_some(id)

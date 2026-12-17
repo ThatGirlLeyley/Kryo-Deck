@@ -192,7 +192,8 @@ export function GamePage({
         setLatest(c.version)
         if (game.slug) latestRef.current?.(game.slug, c.version)
         // The same number (or none): the file decides, and asking costs a request.
-        if (game.buildSha && !(c.version && c.version !== (game.version ?? ''))) {
+        // A copy from the player's own file is never Kryoto's (`latestFor`).
+        if ((game.buildSha || game.unverified) && !(c.version && c.version !== (game.version ?? ''))) {
           void latestFor(game, c.version).then((l) => {
             if (cancelled || l === c.version) return
             setLatest(l)
@@ -399,10 +400,12 @@ export function GamePage({
         <Banner>
           <Download className="size-4 shrink-0" />
           <span className="grow text-xs">
-            {reuploaded ? (
+            {reuploaded && game.unverified ? (
+              <>Kryoto's copy of {catalog?.version ? <b className="text-foreground">{catalog.version}</b> : 'this game'} is on kryo.to. Yours is from your own file, not verified against it.</>
+            ) : reuploaded ? (
               <>kryo.to has a new upload of {game.version ? <b className="text-foreground">{game.version}</b> : 'this game'}: the file you installed was replaced.</>
             ) : (
-              <>A newer build is on kryo.to <b className="text-foreground">{latest}</b>. You have {game.version}.</>
+              <>A newer build is on kryo.to <b className="text-foreground">{latest}</b>. You have {game.version ?? (game.unverified ? 'a copy from your own file' : 'an older one')}.</>
             )}
             {updateError ? <span className="block text-destructive">{updateError}</span> : null}
           </span>
@@ -450,7 +453,15 @@ export function GamePage({
           ) : game.keepFiles ? null : (
             <>
               {repairStuck ? <Button size="sm" variant="primary" disabled={running} onClick={() => keepFiles(true)}>Keep my files</Button> : null}
-              <Button size="sm" variant="outline" disabled={running} onClick={onRepair}>Repair game</Button>
+              {/* A release the auto-fixer cannot fix offers its own notice, not Repair game (lib/autofix.ts). */}
+              {catalog?.noAutofix ? (
+                <span className="block w-full text-xs text-muted-foreground">
+                  {catalog.noAutofix.notice}
+                  {catalog.noAutofix.reason ? ` Why: ${catalog.noAutofix.reason}` : null}
+                </span>
+              ) : (
+                <Button size="sm" variant="outline" disabled={running} onClick={onRepair}>Repair game</Button>
+              )}
             </>
           )}
           {error ? (
@@ -485,8 +496,15 @@ export function GamePage({
           <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-xs">
             {game.developer ? <Fact k="Developer" v={game.developer} /> : null}
             {game.source ? <Fact k="Release" v={game.source} /> : null}
-            {game.version ? (
-              <Fact k="Build" v={kept ? `${game.version}, kept${latest && latest !== game.version ? ` (current is ${latest})` : ''}` : game.version} />
+            {game.version || game.unverified ? (
+              <Fact
+                k="Build"
+                v={[
+                  kept ? `${game.version}, kept${latest && latest !== game.version ? ` (current is ${latest})` : ''}` : game.version,
+                  // Installed from the player's own file that matched nothing kryo.to lists.
+                  game.unverified ? "from your own file, not verified against Kryoto's copy" : null,
+                ].filter(Boolean).join(', ')}
+              />
             ) : null}
             <Fact k="Folder" v={game.installDir} mono />
             {/* The file Play starts, changeable right here: a release can name

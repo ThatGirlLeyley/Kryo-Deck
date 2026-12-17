@@ -10,6 +10,7 @@
 
 import { PREVIEW_FRIENDS, type FriendsState } from '@/hooks/useFriends'
 import type { WhenDone } from '@/lib/downloads'
+import { storeAnswer } from '@/lib/store-answer'
 
 type Handler = (p: unknown) => void
 const listeners = new Map<string, Set<Handler>>()
@@ -26,6 +27,8 @@ export const previewBus = {
     listeners.get(event)?.forEach((fn) => fn(payload))
   },
 }
+
+let displayMode = 'auto'
 
 const TEXT_SIZE_STEPS = [90, 100, 110, 125, 150]
 let textSize = 100
@@ -90,6 +93,8 @@ const games = [
     version: 'b20488383',
   }),
   game(367520, 'Hollow Knight', {
+    // Steam's square icon for the Library list; the other games draw their covers there.
+    icon: 'https://shared.akamai.steamstatic.com/community_assets/images/apps/367520/f6ab055c2366237200b1a31cccbd6cf81e436d72.jpg',
     playtimeSeconds: 162000,
     lastPlayed: now() - 3600 * 3,
     source: 'Steam (DRM-free)',
@@ -98,7 +103,8 @@ const games = [
   }),
   game(504230, 'Celeste', { playtimeSeconds: 30000, lastPlayed: now() - 86400 * 9 }),
   game(1145360, 'Hades', { playtimeSeconds: 72000, lastPlayed: now() - 86400 * 30, source: 'Steam + Kryoto Online', launcher: 'steam' }),
-  game(413150, 'Stardew Valley', { playtimeSeconds: 0 }),
+  // Installed from the player's own file, which matched nothing kryo.to lists.
+  game(413150, 'Stardew Valley', { playtimeSeconds: 0, version: '1.6', unverified: true }),
   // One Steam game, two listings: the public build and the gb27 beta.
   game(2027330, 'GoreBox', { steamBranch: 'public', playtimeSeconds: 7200, lastPlayed: now() - 86400 * 2 }),
   game(2027330, 'GoreBox27 (early access)', { steamBranch: 'gb27', playtimeSeconds: 3600, lastPlayed: now() - 86400 }),
@@ -152,6 +158,8 @@ const settings: Record<string, unknown> = {
   sharePlaytime: true,
   connections: 16,
   speedLimitMb: 0,
+  speedInBits: false,
+  downloadOrder: [] as string[],
   catalogEndpoint: '',
   savesEndpoint: '',
   achievementsEndpoint: '',
@@ -175,6 +183,7 @@ const settings: Record<string, unknown> = {
   linuxMangohud: false,
   linuxGamemode: false,
   linuxFsr: false,
+  stillBackgrounds: null,
   gameLanguage: '',
   cloudSaves: true,
   cloudSavesOnExit: true,
@@ -286,7 +295,7 @@ const downloadList: Record<string, unknown>[] = [
     total: 2_075_315_145,
     speed: 0,
     hashMismatch: true,
-    error: "The archive doesn't match kryo.to's checksum. Install it anyway, or Retry to download it again.",
+    error: "The archive from Kryoto's file host (dl.kryo.to) doesn't match kryo.to's checksum. Install it anyway, or Retry to download it again.",
     meta: {
       ...dl({}).meta,
       title: 'Schedule I',
@@ -326,6 +335,7 @@ const previewAddons: Record<string, Record<string, unknown>[]> = {
     addonFixture(9006, 'DLC: Silksong Preview Pack', '95 MB'),
     addonFixture(9007, 'DLC: Gods and Glory Costume Set', '60 MB'),
     addonFixture(9008, 'DLC: Voidheart Edition Extras', '150 MB'),
+    addonFixture(9009, 'Language: Polish', '30 MB', { source: 'Language', language: 'polish', links: [{ name: 'Hollow Knight - Language Polish - Kryoto.7z' }] }),
   ],
   terraria: [
     addonFixture(9101, 'Japanese language pack', '45 MB', { source: 'Language', note: 'Menus and dialogue in Japanese.' }),
@@ -368,7 +378,13 @@ export function startPreview() {
         if (owner) {
           // An add-on goes into its game (addons.rs `install`).
           const list = ((owner.addons as Record<string, unknown>[] | undefined) ?? []).filter((a) => a.file !== d.fileName)
-          if (!d.repair) owner.addons = [...list, { label: d.addon, file: d.fileName, files: [`DLC/${String(d.fileName)}.pak`], replaced: [], installedAt: now() }]
+          // The language pack Add asked for: the game takes its language now (addons.rs `language_on_landing`).
+          const asked = owner.askedPack as { label: string; language: string } | null | undefined
+          const mine = !!asked && asked.label.toLowerCase() === String(d.addon).toLowerCase()
+          const setLanguage = mine && owner.gameLanguage == null && settings.gameLanguage !== asked.language
+          if (mine) owner.askedPack = null
+          if (setLanguage) owner.gameLanguage = asked.language
+          if (!d.repair) owner.addons = [...list, { label: d.addon, file: d.fileName, files: [`DLC/${String(d.fileName)}.pak`], replaced: [], installedAt: now(), language: mine ? asked.language : null, setLanguage }]
           previewBus.emit('library-changed', null)
           previewBus.emit('notify', { title: `${String(d.addon).replace(/^DLC: /, '')} applied`, body: `Added to ${String(owner.title)}.`, gameId: owner.id })
         } else {
@@ -395,8 +411,9 @@ type PreviewMsg = {
   status: string; reactions: { emoji: string; userIds: string[] }[]
 }
 const previewMsgs: PreviewMsg[] = []
-const previewRoom: { id: string; body: string; replyTo?: { id: string; gone: boolean; name: string | null; username: string | null; excerpt: string } | null; createdAt: string; user: { id: string; username: string; displayName: string | null; avatarUrl: string | null; supporter: boolean } }[] = [
-  { id: '1', body: 'anyone up for Lethal Company tonight?', createdAt: new Date().toISOString(), user: { id: '2', username: 'bo', displayName: 'Bo', avatarUrl: null, supporter: true } },
+type PreviewRoomReaction = { emoji: string; count: number; mine: boolean; people: { name: string; username: string | null }[] }
+const previewRoom: { id: string; body: string; replyTo?: { id: string; gone: boolean; name: string | null; username: string | null; excerpt: string } | null; createdAt: string; editedAt?: string | null; origin?: 'discord' | null; reactions?: PreviewRoomReaction[]; user: { id: string; username: string; displayName: string | null; avatarUrl: string | null; supporter: boolean } }[] = [
+  { id: '1', body: 'anyone up for Lethal Company tonight?', createdAt: new Date().toISOString(), origin: 'discord', reactions: [{ emoji: '🔥', count: 2, mine: false, people: [{ name: 'Sol', username: 'sol' }, { name: 'Anonymous', username: null }] }], user: { id: '2', username: 'bo', displayName: 'Bo', avatarUrl: null, supporter: true } },
 ]
 const previewVerified = new Set<string>()
 let previewGroups: { id: string; name: string; members: { userId: string; role: string }[]; myRole: string }[] = [
@@ -509,8 +526,26 @@ function previewFriendFetch(a: Record<string, unknown>): Record<string, unknown>
   return answer
 }
 
+/**
+ * Library right-click > Add to collection (lib/collections.ts `setItem`,
+ * suggestion #71). kryo.to once refused a game with "A game slug is
+ * required"; Hollow Knight stands in for it. The refusal is read the way the
+ * app reads the Store page's answer (`storeAnswer`), so its words reach the player.
+ */
+function previewCollectionItem(a: Record<string, unknown>): Record<string, unknown> {
+  const [, , , , id, rest] = String(a.path).split('/')
+  const add = a.method === 'POST'
+  const slug = add ? String((a.body as { slug?: unknown } | null)?.slug ?? '') : new URLSearchParams(rest?.split('?')[1]).get('slug') ?? ''
+  if (add && slug === 'hollow-knight') return storeAnswer({ ok: false, status: 400, data: { error: 'A game slug is required.' } })
+  const c = collectionsPreview.collections.find((x) => x.id === id)
+  if (!c) throw new Error('That collection is gone.')
+  c.games = add ? (c.games.some((g) => g.slug === slug) ? c.games : [...c.games, collectionGame(slug, slug, 1)]) : c.games.filter((g) => g.slug !== slug)
+  previewBus.emit('collections-state', clone(collectionsPreview))
+  return { ok: true }
+}
+
 const HANDLERS: Record<string, (a: Record<string, unknown>) => unknown> = {
-  friends_fetch: (a) => previewFriendFetch(a),
+  friends_fetch: (a) => (String(a.path).startsWith('/api/account/collections/') ? previewCollectionItem(a) : previewFriendFetch(a)),
   store_refresh_account: () => null,
   // Community updates (src-tauri community_offer.rs): the first game has a newer build, half played.
   community_offer_state: (a) => (a.id === games[0]?.id
@@ -683,7 +718,32 @@ const HANDLERS: Record<string, (a: Record<string, unknown>) => unknown> = {
     })
     return {}
   },
-  room_delete: () => null,
+  room_delete: (a) => {
+    const at = previewRoom.findIndex((m) => m.id === a.id)
+    if (at >= 0) previewRoom.splice(at, 1)
+    return null
+  },
+  room_edit: (a) => {
+    const m = previewRoom.find((x) => x.id === a.id)
+    if (!m) throw new Error('No such message.')
+    m.body = String(a.text)
+    m.editedAt = new Date().toISOString()
+    return { message: m }
+  },
+  room_react: (a) => {
+    const m = previewRoom.find((x) => x.id === a.id)
+    if (!m) throw new Error('That is not there any more.')
+    const list = (m.reactions ??= [])
+    const emoji = String(a.emoji)
+    const r = list.find((x) => x.emoji === emoji)
+    if (a.on !== false && !r) list.push({ emoji, count: 1, mine: true, people: [{ name: 'Mira', username: 'mira' }] })
+    else if (a.on !== false && r && !r.mine) Object.assign(r, { count: r.count + 1, mine: true })
+    else if (a.on === false && r?.mine) {
+      if (r.count <= 1) list.splice(list.indexOf(r), 1)
+      else Object.assign(r, { count: r.count - 1, mine: false })
+    }
+    return { reactions: [...list] }
+  },
   chat_call_signal: () => null,
   chat_ice_servers: () => ({ iceServers: [{ urls: 'stun:stun.cloudflare.com:3478' }] }),
   chat_file_save: () => null,
@@ -785,7 +845,7 @@ const HANDLERS: Record<string, (a: Record<string, unknown>) => unknown> = {
   library_artwork: (a) => {
     const game = games.find((g) => g.id === a.id)
     if (!game) throw new Error('Game not found.')
-    for (const key of ['cover', 'hero', 'logo', 'header']) if (a[key]) game[key] = a[key]
+    for (const key of ['cover', 'hero', 'logo', 'header', 'icon']) if (a[key]) game[key] = a[key]
     return clone(game)
   },
   game_running: () => [...running],
@@ -794,7 +854,7 @@ const HANDLERS: Record<string, (a: Record<string, unknown>) => unknown> = {
     const i = games.findIndex((g) => g.id === next.id)
     const old = games[i]
     if (!old) return clone(next)
-    games[i] = { ...next, playtimeSeconds: old.playtimeSeconds, lastPlayed: old.lastPlayed }
+    games[i] = { ...next, playtimeSeconds: old.playtimeSeconds, lastPlayed: old.lastPlayed, askedPack: old.askedPack }
     return clone(games[i])
   },
   library_add: (a) => {
@@ -811,6 +871,21 @@ const HANDLERS: Record<string, (a: Record<string, unknown>) => unknown> = {
     const i = games.findIndex((g) => g.id === a.id)
     if (i >= 0) games.splice(i, 1)
     return false
+  },
+  library_uninstall_plan: (a) => {
+    const g = games.find((x) => x.id === a.id)
+    return {
+      kind: 'delete',
+      reason: null,
+      folder: g ? String(g.installDir) : null,
+      whole: true,
+      files: 1284,
+      bytes: 12.4 * 1024 ** 3,
+      keptFiles: 0,
+      keptBytes: 0,
+      bin: true,
+      binNote: null,
+    }
   },
   game_launch: (a) => {
     const id = String(a.id)
@@ -851,6 +926,7 @@ const HANDLERS: Record<string, (a: Record<string, unknown>) => unknown> = {
     const g = games.find((x) => x.id === a.gameId)
     if (!g) throw new Error('That game is no longer in the library.')
     if (running.has(String(g.id))) throw new Error(`Close ${String(g.title)} first: its files are in use.`)
+    if (a.pack) g.askedPack = a.pack
     const challenge = typeof location !== 'undefined' && location.search.includes('addonchallenge')
     const queued: string[] = []
     for (const want of a.ids as string[]) {
@@ -909,6 +985,33 @@ const HANDLERS: Record<string, (a: Record<string, unknown>) => unknown> = {
     return clone(g)
   },
   settings_save: (a) => ({ ...Object.assign(settings, a.settings) }),
+  // Settings > Graphics (display_env.rs): only a Linux browser has it, as only
+  // the Linux build does. `?software` is a machine whose WebGL got Mesa's
+  // software renderer instead of the graphics driver (report-A), `?nowebgl`
+  // one where WebGL did not start at all (KB-0377). Both run Automatic on
+  // NVIDIA, so the window may stay black.
+  display_state: () => {
+    if (!/Linux/i.test(navigator.userAgent)) return null
+    const software = location.search.includes('software')
+    const noWebgl = location.search.includes('nowebgl')
+    return {
+      mode: displayMode,
+      reason: 'Automatic: NVIDIA driver, DMA-BUF rendering off',
+      healed: false,
+      appimage: true,
+      renderer: software ? 'llvmpipe (LLVM 19.1.7, 256 bits)' : noWebgl ? null : 'NVIDIA GeForce RTX 3070/PCIe/SSE2',
+      drawing: software ? 'cpu' : noWebgl ? 'noWebgl' : 'gpu',
+      onCpu: software,
+      mayStayBlack: software || noWebgl,
+    }
+  },
+  display_set_mode: (a) => {
+    displayMode = String(a.mode)
+    return null
+  },
+  display_rendered: () => null,
+  // Only the Linux build asks WebGL what draws it.
+  display_webgl_ask: () => false,
   // The app zooms every view (text_size.rs); here only the choice is kept.
   text_size_get: () => textSize,
   text_size_set: (a) => setTextSize(Number(a.percent)),
@@ -950,15 +1053,6 @@ const HANDLERS: Record<string, (a: Record<string, unknown>) => unknown> = {
   ],
   library_restore_found: (a) => (a.dirs as string[]).length,
   collections_state: () => clone(collectionsPreview),
-  // Library right-click > Add to collection (lib.rs store_collection_item, suggestion #71).
-  store_collection_item: (a) => {
-    const c = collectionsPreview.collections.find((x) => x.id === a.id)
-    if (!c) return null
-    const slug = String(a.slug)
-    c.games = a.add ? (c.games.some((g) => g.slug === slug) ? c.games : [...c.games, collectionGame(slug, slug, 1)]) : c.games.filter((g) => g.slug !== slug)
-    previewBus.emit('collections-state', clone(collectionsPreview))
-    return null
-  },
   collection_install: (a) => {
     const c = collectionsPreview.collections.find((x) => x.id === a.id)
     if (!collectionsPreview.installed.includes(String(a.id))) collectionsPreview.installed.push(String(a.id))
@@ -1020,6 +1114,20 @@ const HANDLERS: Record<string, (a: Record<string, unknown>) => unknown> = {
     if (d) Object.assign(d, { status: 'extracting', hashMismatch: false, error: null })
     previewBus.emit('downloads', clone(downloadList))
     return null
+  },
+  // Install from a file (src-tauri from_file.rs): a file named after its game, the size of its build.
+  archive_look: (a) => {
+    const path = String(a.path ?? '')
+    const fileName = path.split(/[\\/]/).pop() ?? path
+    if (!/\.7z$/i.test(fileName)) throw new Error(`${fileName} is not a .7z file. Kryoto installs .7z archives, the files kryo.to and its mirrors serve.`)
+    const slug = (a.slug as string | null) ?? (/^captain hardcore/i.test(fileName) ? 'captain-hardcore' : null)
+    return { path, fileName, size: 2_400_000_000, slug, title: slug ? 'Captain Hardcore' : null, cover: null, nsfw: false, version: slug ? '1.4.2' : null, addon: null, sizeMatch: slug ? true : null, installed: false, reachable: true }
+  },
+  archive_install: (a) => {
+    const id = `dl-file-${downloadList.length}`
+    downloadList.unshift(dl({ id, slug: a.slug, fromFile: true, archivePath: a.path, status: 'verifying', received: 2_400_000_000, total: 2_400_000_000, extracted: 600_000_000, extractTotal: 2_400_000_000 }))
+    previewBus.emit('downloads', clone(downloadList))
+    return id
   },
   download_resume: (a) => {
     const d = downloadList.find((x) => x.id === a.id)
@@ -1100,6 +1208,42 @@ const previewPads = [
     hats: 1,
   },
 ]
+/** Two Joy-Cons over Bluetooth (src-tauri joycons.rs): offered as one controller, and the pair once it is. */
+const PREVIEW_JOYCON_KEY = '98:b6:e9:00:00:01+98:b6:e9:00:00:02'
+const PREVIEW_JOYCON_REACH = 'Works in Kryoto, and in games through the virtual Xbox controller (it needs ViGEmBus). A game that reads Joy-Cons itself may still see two controllers.'
+const joyConModel = (name: string) => ({ family: 'nintendo', name, features: { touchpad: false, gyro: true, paddles: 0, misc: true, analogTriggers: false }, matched: 'ids' })
+const previewJoyConHalves = (keptApart: boolean) =>
+  (['left', 'right'] as const).map((side, i) => ({
+    id: 2 + i,
+    guid: side === 'left' ? '050000007e0500000620000001006800' : '050000007e0500000720000001006800',
+    name: side === 'left' ? 'Joy-Con (L)' : 'Joy-Con (R)',
+    systemName: side === 'left' ? 'Nintendo Switch Joy-Con (L)' : 'Nintendo Switch Joy-Con (R)',
+    vendor: 0x057e,
+    product: side === 'left' ? 0x2006 : 0x2007,
+    model: joyConModel(side === 'left' ? 'Joy-Con (L)' : 'Joy-Con (R)'),
+    mapped: true,
+    custom: false,
+    xinput: false,
+    rumble: true,
+    battery: side === 'left' ? 55 : 100,
+    charging: false,
+    buttons: 20,
+    axes: 4,
+    hats: 0,
+    side,
+    pair: { key: PREVIEW_JOYCON_KEY, combined: false, canCombine: true, other: 3 - i, keptApart, reach: PREVIEW_JOYCON_REACH },
+  }))
+const previewJoyConPair = () => ({
+  ...previewJoyConHalves(false)[0]!,
+  guid: '030000007e0500000820000000006800',
+  name: 'Nintendo Switch Joy-Con (L/R)',
+  systemName: 'Nintendo Switch Joy-Con (L/R)',
+  product: 0x2008,
+  model: joyConModel('Joy-Con'),
+  side: null,
+  pair: { key: PREVIEW_JOYCON_KEY, combined: true, canCombine: true, other: null, keptApart: false, reach: PREVIEW_JOYCON_REACH },
+})
+previewPads.push(...(previewJoyConHalves(false) as unknown as (typeof previewPads)[number][]))
 let previewPadConfig = {
   enabled: true,
   navigate: true,
@@ -1113,6 +1257,7 @@ let previewPadConfig = {
     '030000005e040000120b00000b050000': { name: 'Xbox Series X|S Controller', family: null, remap: { a: 'b', b: 'a' }, mapping: null, base: null, sdl: null },
   } as Record<string, Record<string, unknown>>,
 }
+const previewFixLookups = new Map<string, unknown>()
 const previewRepairs = new Map<string, { source: unknown; online: unknown; report: { game: { title: string; slug: string }; source: string; version: string; warnings: string[] } }>()
 
 Object.assign(HANDLERS, {
@@ -1141,6 +1286,13 @@ Object.assign(HANDLERS, {
     return previewPadConfig
   },
   pad_virtual_driver: () => false,
+  pad_joycons_set: (a: Record<string, unknown>) => {
+    const one = a.one === true
+    previewPadConfig = { ...previewPadConfig, joycons: { ...(previewPadConfig as { joycons?: Record<string, boolean> }).joycons, [String(a.key)]: one } } as typeof previewPadConfig
+    previewPads.splice(2, previewPads.length - 2, ...((one ? [previewJoyConPair()] : previewJoyConHalves(true)) as unknown as (typeof previewPads)[number][]))
+    setTimeout(() => previewBus.emit('pad-list', clone(previewPads)), 30)
+    return previewPadConfig
+  },
   // pad_games.rs: a game following the shared default, one layout to pick.
   pad_game_get: () => {
     const profile = { mode: 'keyboard', template: 'shooter', remap: {}, binds: { righttrigger: 'mouse1', a: 'space' }, leftStick: 'wasd', rightStick: 'mouse', sensitivity: 1600, deadzone: 0.15, invertY: false, pads: {} }
@@ -1201,10 +1353,11 @@ Object.assign(HANDLERS, {
     },
   }),
   bridge_launchers: () => [
-    { id: 'hydra', name: 'Hydra', dir: 'C:\\Users\\you\\AppData\\Roaming\\hydralauncher\\hydra-db', running: false, keeps: false, exports: false },
-    { id: 'steam', name: 'Steam', dir: 'C:\\Program Files (x86)\\Steam', running: false, keeps: true, exports: true },
+    { id: 'hydra', name: 'Hydra', dir: 'C:\\Users\\you\\AppData\\Roaming\\hydralauncher\\hydra-db', running: false, keeps: false, openOk: false, exports: false },
+    { id: 'steam', name: 'Steam', dir: 'C:\\Program Files (x86)\\Steam', running: false, keeps: true, openOk: true, exports: true },
+    { id: 'playnite', name: 'Playnite', dir: null, running: false, keeps: false, openOk: false, exports: false },
   ],
-  bridge_detect: (a: Record<string, unknown>) => ({ id: a.launcherId, name: String(a.launcherId), dir: a.dir, running: false, keeps: a.launcherId === 'steam', exports: a.launcherId === 'steam' }),
+  bridge_detect: (a: Record<string, unknown>) => ({ id: a.launcherId, name: String(a.launcherId), dir: a.dir, running: false, keeps: a.launcherId === 'steam', openOk: a.launcherId === 'steam', exports: a.launcherId === 'steam' }),
   bridge_export_list: () => ({
     users: [{ id: '1', name: 'you' }],
     games: games.slice(0, 3).map((g) => ({ id: g.id, title: g.title, cover: g.cover ?? null, nsfw: !!g.nsfw, sent: false })),
@@ -1221,10 +1374,22 @@ Object.assign(HANDLERS, {
       { key: 'steam:1145360', title: 'Hades', playtimeSeconds: 45_000, lastPlayed: Math.floor(Date.now() / 1000) - 86_400, executable: 'D:\\Games\\Hades\\x64\\Hades.exe', cover: null, kind: 'matched', options: [{ slug: 'hades', title: 'Hades', developer: 'Supergiant Games', year: 2020, nsfw: false }], how: 'steamAppid', joins: null, remembered: false },
       { key: 'custom:1', title: 'Hollow Knight: Godmaster', playtimeSeconds: 1_800, lastPlayed: null, executable: 'D:\\HK\\hollow_knight.exe', cover: null, kind: 'ask', options: [{ slug: 'hollow-knight', title: 'Hollow Knight', developer: 'Team Cherry', year: 2017, nsfw: false }], how: null, joins: null, remembered: false },
       { key: 'custom:2', title: 'Lantern Rite Test', playtimeSeconds: 5_400, lastPlayed: Math.floor(Date.now() / 1000) - 3_600, executable: 'D:\\Games\\Lantern Rite\\LanternRite.exe', cover: null, kind: 'own', options: [], how: null, joins: null, remembered: false },
-      { key: 'steam:504230', title: 'Celeste', playtimeSeconds: 900, lastPlayed: null, executable: null, cover: null, kind: 'missing', options: [], how: null, joins: null, remembered: false },
+      { key: 'steam:504230', title: 'Celeste', playtimeSeconds: 900, lastPlayed: null, executable: null, cover: null, kind: 'missing', why: 'Not installed on this PC', options: [], how: null, joins: null, remembered: false },
+      { key: 'web:1', title: 'Web Game', playtimeSeconds: 0, lastPlayed: null, executable: null, cover: null, kind: 'skipped', why: 'Its Play opens a link, not a program.', options: [], how: null, joins: null, remembered: false },
     ],
   }),
-  bridge_import: (a: Record<string, unknown>) => ({ linked: 1, own: (a.decisions as { slug: string | null }[]).filter((d) => !d.slug).length, joined: 0, seconds: 52_200 }),
+  bridge_import: (a: Record<string, unknown>) => ({
+    linked: 1,
+    own: (a.decisions as { slug: string | null }[]).filter((d) => !d.slug).length,
+    joined: 0,
+    seconds: 52_200,
+    saves: false,
+    updated: 0,
+    skipped: [
+      { title: 'Celeste', why: 'Not installed on this PC' },
+      { title: 'Web Game', why: 'Its Play opens a link, not a program.' },
+    ],
+  }),
   library_merge_offers: () => [],
   store_report_carry: () => null,
   playtime_offer: (a: Record<string, unknown>) => (a.id === games[0]?.id && !games[0]?.playtimePrompt ? { seconds: 45_900, source: 'folder' } : null),
@@ -1243,11 +1408,16 @@ Object.assign(HANDLERS, {
       const api: Record<string, string> = { 'pixeldrain.com': 'Pixeldrain', 'gofile.io': 'Gofile', 'buzzheavier.com': 'Buzzheavier', 'mediafire.com': 'MediaFire' }
       if (page[host]) return { host: page[host], kind: 'page' }
       if (api[host]) return { host: api[host], kind: 'api' }
-      if (host === '0807.st') return { host: '0807.st', kind: 'direct' }
       // filez.stream: a file link with its key is fetched and decrypted by the app.
       if (host === 'filez.stream' && /#[A-Za-z0-9_-]{43}$/.test(u)) return { host: 'filez.stream', kind: 'api' }
       return null
     }),
+  // Every host `known_hosts` names, as a Windows build lists them (VikingFile
+  // is on Windows only), for the download order in Settings > Downloads.
+  download_hosts: () => [
+    'filez.stream', 'Pixeldrain', 'Gofile', 'Buzzheavier', 'MediaFire', 'FuckingFast', 'Mocha', 'catbox',
+    'VikingFile', 'DropDrive', 'FileDitch', '1fichier', 'AkiraBox', 'Qiwi', 'DataNodes', 'KrakenFiles', 'Send.cm',
+  ],
   // A mirror download: its page is solved in the background, then it comes down like ours.
   download_mirror: (a: Record<string, unknown>) => {
     const id = `dl-${Date.now()}`
@@ -1331,6 +1501,64 @@ Object.assign(HANDLERS, {
     previewBus.emit('library-changed', null)
     return report
   },
+  game_emulators: (a: Record<string, unknown>) => {
+    const id = String(a.gameId)
+    const g = games.find((g) => g.id === id) as Record<string, unknown> | undefined
+    if (!g) throw new Error('That game is no longer in the library.')
+    const saved = previewRepairs.get(id)
+    const switched = saved?.report.source ?? null
+    const purpose: Record<string, string> = {
+      gbe_fork: 'Plays offline, with achievements. Right for almost every game.',
+      online: 'Plays online with friends through Kryoto Online. Steam has to be running.',
+      rune: 'Plays offline, with achievements. Try it when gbe_fork does not start the game.',
+    }
+    const blocked = g.slug ? null : 'Link this game to its kryo.to page first, in the kryo.to tab.'
+    const sources = HANDLERS.repair_sources!({}) as { id: string; label: string; online: boolean }[]
+    return {
+      current: switched ?? (String(g.source ?? '').replace(/^Steam \+ /, '') || 'gbe_fork / Goldberg'),
+      switched,
+      original: saved ? (saved.source as string | null) ?? null : null,
+      choices: blocked ? [] : sources.filter((s) => s.label !== switched).map((s) => ({ ...s, purpose: purpose[s.id] ?? 'Another RUNE setup, for a game the first one does not start.' })),
+      undo: !!saved,
+      interrupted: false,
+      blocked,
+      release: null,
+      releaseOff: false,
+      keptOwn: [],
+    }
+  },
+  repair_switch: (a: Record<string, unknown>) => {
+    const id = String(a.gameId)
+    if (previewRepairs.has(id)) HANDLERS.repair_undo!({ gameId: id })
+    return HANDLERS.repair_apply!({ gameId: id, source: a.source })
+  },
+  // Properties > Emulator & fixes > Online fix (src-tauri online_fix.rs): online-fix.me has one for every game here.
+  online_fix_state: (a: Record<string, unknown>) => {
+    const id = String(a.gameId)
+    const g = games.find((g) => g.id === id) as Record<string, unknown> | undefined
+    if (!g) throw new Error('That game is no longer in the library.')
+    const applied = previewRepairs.get(id)?.report.source === 'Online-Fix (generic)'
+    const carried = !applied && /online-?fix|ofme/i.test(String(g.source ?? ''))
+    return { blocked: g.slug ? null : 'Link this game to its kryo.to page first, in the kryo.to tab.', carried, applied, sevenZip: true, installed: (g.version as string | null) ?? null, lookup: previewFixLookups.get(id) ?? null }
+  },
+  online_fix_lookup: (a: Record<string, unknown>) => {
+    const id = String(a.gameId)
+    previewFixLookups.set(id, { status: 'found', page: 'https://online-fix.me/', file: 'Game_Fix_Repair_Steam_Generic.rar', size: '11M', madeFor: '1.0.11', newerNeeded: false, detail: null })
+    return HANDLERS.online_fix_state!({ gameId: id })
+  },
+  online_fix_get: (a: Record<string, unknown>) => {
+    const id = String(a.gameId)
+    const g = games.find((g) => g.id === id) as Record<string, unknown> | undefined
+    if (!g) throw new Error('That game is no longer in the library.')
+    if (previewRepairs.has(id)) HANDLERS.repair_undo!({ gameId: id })
+    previewRepairs.set(id, { source: g.source, online: g.online, report: { game: { title: String(g.title), slug: String(g.slug) }, source: 'Online-Fix (generic)', version: 'preview', warnings: [] } })
+    g.source = 'Steam + Online-Fix (generic)'
+    g.online = null
+    previewBus.emit('library-changed', null)
+    return HANDLERS.online_fix_state!({ gameId: id })
+  },
+  online_fix_from_file: (a: Record<string, unknown>) => HANDLERS.online_fix_get!({ gameId: a.gameId }),
+  online_fix_open_page: () => undefined,
   repair_undo: (a: Record<string, unknown>) => {
     const id = String(a.gameId)
     const g = games.find((g) => g.id === id) as Record<string, unknown> | undefined
