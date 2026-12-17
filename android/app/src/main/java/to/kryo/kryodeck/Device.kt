@@ -14,10 +14,11 @@ data class DeviceProfile(
 
 object Devices {
     val thor = DeviceProfile("thor", "AYN Thor (Thor Max)", "Dual screen handheld", null)
+    val pixel8a = DeviceProfile("pixel8a", "Google Pixel 8a", "Normal Android phone, one screen", null)
     val phone = DeviceProfile("phone", "Generic ARM phone", "Normal Android phone, one screen", null)
     val other = DeviceProfile("other", "Other / not listed", "Safe defaults", null)
 
-    val profiles = listOf(thor, phone, other)
+    val profiles = listOf(thor, pixel8a, phone, other)
 
     fun byId(id: String?): DeviceProfile = profiles.firstOrNull { it.id == id } ?: phone
 
@@ -28,6 +29,7 @@ object Devices {
     fun detect(ctx: Context): Pair<DeviceProfile, Boolean> {
         val name = "${Build.MANUFACTURER} ${Build.MODEL} ${Build.DEVICE}".lowercase()
         if (name.contains("ayn") && name.contains("thor")) return thor to true
+        if (name.contains("google") && name.contains("pixel 8a")) return pixel8a to true
 
         val screens = (ctx.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager).displays.size
         if (screens >= 2) return thor to false
