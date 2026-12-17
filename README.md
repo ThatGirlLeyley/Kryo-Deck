@@ -1,8 +1,11 @@
 <p align="center"><img src="docs/logo.png" width="80" alt="Kryoto Desktop"></p>
 
-# Kryoto Desktop
+# Kryoto Desktop (fork with Kryodeck)
 
 Find, download and play Kryoto games in one app. Windows and Linux.
+
+This fork is based on Kryoto Desktop **0.4.2**. It also holds **Kryodeck**, a new
+Android app in [`android/`](android/), built on top of this base.
 
 **Kryoto** · Tauri 2 (Rust) + React · MIT · [Download](https://kryo.to/desktop) · [All repos](https://github.com/Kryoto-Dev)
 
@@ -31,6 +34,48 @@ Debug builds run as `to.kryo.desktop.dev`, beside an installed copy, without sha
 | `crates/kryoto-repair` | the game repair engine (shared with the auto-fixer) |
 | `scripts/` | build, brand art and UI checks |
 | `docs/` | [development guide](docs/development.md), logo and screenshots |
+| `android/` | Kryodeck: the no-root Android app (Kotlin, Jetpack Compose) |
+
+## Kryodeck (Android)
+
+Kryodeck is a plain Android app for phones and handhelds. It needs no root. It
+uses safe, public Android features only.
+
+What it does now (v0.1, skeleton):
+
+- **First-run setup:** detects your device (AYN Thor, generic ARM phone, or
+  Other) and asks you to confirm or pick from a list. Then asks how you use it:
+  touchscreen, controller, or both.
+- **Stats:** RAM, storage, battery, battery temperature, screens, chip, device,
+  ABIs and Android version.
+- **Input hints:** shows tap words or controller button names, based on your
+  choice. In "Both" mode it follows what is connected.
+- **Tested status:** a device says "Tested on ..." only after Kryodeck ran on
+  it and worked. Otherwise it says "Not tested yet".
+
+Cleanup and per-game presets are planned. GameNative is not part of Kryodeck
+yet; it comes later as a plugin. Kryodeck never changes GameNative settings or
+uses root-only features like swap or CPU governor.
+
+### Build the APK
+
+Run the **Kryodeck Android APK** workflow from the Actions tab, or push a change
+under `android/`. Download the `kryodeck-debug-apk` artifact from the run.
+
+Locally, with Android SDK and Java 17:
+
+```bash
+cd android
+gradle assembleDebug
+```
+
+The APK lands in `android/app/build/outputs/apk/debug/app-debug.apk`.
+
+### Linux arm64 desktop build
+
+The **Linux arm64 build v0.0.2** workflow (`.github/workflows/kryoto-arm64-v0.0.1.yml`)
+builds Kryoto Desktop for Linux arm64 on a free arm runner. Run it from the
+Actions tab. The output is `kryoto-desktop-linux-arm64.tar.gz`.
 
 ## Checks
 
