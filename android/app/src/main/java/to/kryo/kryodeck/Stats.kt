@@ -35,19 +35,22 @@ object Stats {
         val pct = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
         rows += Row("Battery", if (pct in 0..100) "$pct%" else "unknown")
 
-        val battery = ctx.registerReceiver(null, Intent(Intent.BATTERY_CHANGED))
+        val battery = ctx.registerReceiver(null, Intent(Intent.ACTION_BATTERY_CHANGED))
         val temp = battery?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE) ?: Int.MIN_VALUE
         if (temp != Int.MIN_VALUE) rows += Row("Battery temp", "%.1f °C".format(temp / 10.0))
 
         val dm = ctx.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
         rows += Row("Screens", "${dm.displays.size}")
-        val main: Display? = dm.getDisplay(Display.DEFAULT_DISPLAY)
+        val main = dm.getDisplay(Display.DEFAULT_DISPLAY)
         if (main != null) {
             val m = DisplayMetrics()
             @Suppress("DEPRECATION")
             main.getRealMetrics(m)
-            val px = if (m.density > 0) m.density else 1f
-            rows += Row("Main screen", "${m.widthPixels} × ${m.heightPixels} (${"%.0f".format(m.widthPixels / px)} × ${"%.0f".format(m.heightPixels / px)} dp)")
+            val density = if (m.density > 0) m.density else 1f
+            rows += Row(
+                "Main screen",
+                "${m.widthPixels} × ${m.heightPixels} (${"%.0f".format(m.widthPixels / density)} × ${"%.0f".format(m.heightPixels / density)} dp)",
+            )
         }
 
         val soc = if (Build.VERSION.SDK_INT >= 31) {

@@ -10,61 +10,30 @@ data class DeviceProfile(
     val name: String,
     val note: String,
     val testedOn: String?, // null = not tested yet
-    val makerKeys: List<String>,
-    val modelKeys: List<String>,
 )
 
 object Devices {
-    val profiles = listOf(
-        DeviceProfile(
-            id = "thor",
-            name = "AYN Thor (Thor Max)",
-            note = "Dual screen handheld",
-            testedOn = null,
-            makerKeys = listOf("ayn"),
-            modelKeys = listOf("thor"),
-        ),
-        DeviceProfile(
-            id = "phone",
-            name = "Generic ARM phone",
-            note = "Normal Android phone, one screen",
-            testedOn = null,
-            makerKeys = emptyList(),
-            modelKeys = emptyList(),
-        ),
-        DeviceProfile(
-            id = "other",
-            name = "Other / not listed",
-            note = "Safe defaults",
-            testedOn = null,
-            makerKeys = emptyList(),
-            modelKeys = emptyList(),
-        ),
-    )
+    val thor = DeviceProfile("thor", "AYN Thor (Thor Max)", "Dual screen handheld", null)
+    val phone = DeviceProfile("phone", "Generic ARM phone", "Normal Android phone, one screen", null)
+    val other = DeviceProfile("other", "Other / not listed", "Safe defaults", null)
 
-    fun byId(id: String?): DeviceProfile = profiles.firstOrNull { it.id == id } ?: profiles[1]
+    val profiles = listOf(thor, phone, other)
 
-    fun screenCount(ctx: Context): Int {
-        val dm = ctx.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
-        return dm.displays.size
-    }
+    fun byId(id: String?): DeviceProfile = profiles.firstOrNull { it.id == id } ?: phone
 
-    fun isArm64(): Boolean = Build.SUPPORTED_ABIS.any { it.contains("arm") }
+    fun statusText(p: DeviceProfile): String =
+        p.testedOn?.let { "Tested on $it" } ?: "Not tested yet"
 
     /** Returns the best profile and whether it was an exact name match. */
     fun detect(ctx: Context): Pair<DeviceProfile, Boolean> {
-        val maker = Build.MANUFACTURER.lowercase()
-        val model = Build.MODEL.lowercase()
-        val device = Build.DEVICE.lowercase()
-        val thor = profiles[0]
-        if (thor.makerKeys.any { maker.contains(it) } &&
-            thor.modelKeys.any { model.contains(it) || device.contains(it) }
-        ) {
-            return thor to true
-        }
-        if (screenCount(ctx) >= 2) return thor to false
-        if (isArm64()) return profiles[1] to false
-        return profiles[2] to false
+        val name = "${Build.MANUFACTURER} ${Build.MODEL} ${Build.DEVICE}".lowercase()
+        if (name.contains("ayn") && name.contains("thor")) return thor to true
+
+        val screens = (ctx.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager).displays.size
+        if (screens >= 2) return thor to false
+
+        if (Build.SUPPORTED_ABIS.any { it.contains("arm") }) return phone to false
+        return other to false
     }
 
     fun deviceName(): String = "${Build.MANUFACTURER.trim()} ${Build.MODEL.trim()}".trim()
@@ -79,10 +48,9 @@ enum class InputMode(val label: String, val note: String) {
 object Inputs {
     fun controllerConnected(): Boolean {
         for (id in InputDevice.getDeviceIds()) {
-            val dev = InputDevice.getDevice(id) ?: continue
-            val src = dev.sources
-            if (src and InputDevice.SOURCE_GAMEPAD == InputDevice.SOURCE_GAMEPAD ||
-                src and InputDevice.SOURCE_JOYSTICK == InputDevice.SOURCE_JOYSTICK
+            val sources = InputDevice.getDevice(id)?.sources ?: continue
+            if (sources and InputDevice.SOURCE_GAMEPAD == InputDevice.SOURCE_GAMEPAD ||
+                sources and InputDevice.SOURCE_JOYSTICK == InputDevice.SOURCE_JOYSTICK
             ) return true
         }
         return false
