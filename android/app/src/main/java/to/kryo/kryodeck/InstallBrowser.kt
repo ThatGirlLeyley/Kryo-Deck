@@ -40,6 +40,85 @@ import java.io.ByteArrayInputStream
 import java.net.URL
 
 /**
+ * Runs inside the kryo.to page. It removes blur that an ad overlay puts on the
+ * page, and closes that overlay when the person presses Back.
+ * closeAd() returns 'true' (closed or backdrop hidden), 'open' (overlay still
+ * there) or 'false' (no ad overlay found).
+ */
+private const val AD_FIX_JS = """(function(){
+  try {
+    var big = function(el){
+      try {
+        var r = el.getBoundingClientRect();
+        return r.width > window.innerWidth * 0.6 && r.height > window.innerHeight * 0.35;
+      } catch(e){ return false; }
+    };
+    var overlaySel = '[role="dialog"],[aria-modal="true"],[class*="backdrop-blur"],[style*="blur"],[data-state="open"][class*="fixed"]';
+    var unblur = function(){
+      var els = document.querySelectorAll('[class*="backdrop-blur"],[style*="blur"]');
+      for (var i = 0; i < els.length; i++) {
+        var el = els[i];
+        var st = getComputedStyle(el);
+        var bf = st.backdropFilter || st.webkitBackdropFilter || '';
+        if (bf && bf !== 'none' && bf.indexOf('blur') >= 0) {
+          el.style.setProperty('backdrop-filter', 'none', 'important');
+          el.style.setProperty('-webkit-backdrop-filter', 'none', 'important');
+        }
+        if (st.filter && st.filter.indexOf('blur') >= 0) {
+          el.style.setProperty('filter', 'none', 'important');
+        }
+      }
+    };
+    var adOpen = function(){
+      var els = document.querySelectorAll(overlaySel);
+      for (var i = 0; i < els.length; i++) {
+        var el = els[i];
+        var st = getComputedStyle(el);
+        if (st.display !== 'none' && st.visibility !== 'hidden' && big(el)) return true;
+      }
+      return false;
+    };
+    var closeAd = function(){
+      var open = adOpen();
+      unblur();
+      var closed = false;
+      var btns = document.querySelectorAll('[role="dialog"] button,[aria-modal="true"] button,[class*="backdrop-blur"] button,[style*="blur"] button,[class*="backdrop-blur"] a');
+      for (var i = 0; i < btns.length; i++) {
+        var b = btns[i];
+        var label = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '')).toLowerCase();
+        var text = (b.textContent || '').trim().toLowerCase();
+        if (label.indexOf('close') >= 0 || label.indexOf('dismiss') >= 0 ||
+            text === 'x' || text === '\u00d7' || text === '\u2715' || text === 'close' ||
+            text === 'skip' || text === 'skip ad' || text === 'continue' ||
+            text === 'no thanks' || text === 'close ad') {
+          b.click();
+          closed = true;
+          break;
+        }
+      }
+      if (!closed) {
+        // No close button: hide the blurring backdrop layer so the page works again.
+        var layers = document.querySelectorAll('[class*="backdrop-blur"],[style*="blur"]');
+        for (var j = 0; j < layers.length; j++) {
+          var o = layers[j];
+          var st = getComputedStyle(o);
+          var bf = st.backdropFilter || st.webkitBackdropFilter || '';
+          if (big(o) && bf && bf.indexOf('blur') >= 0) {
+            o.style.setProperty('display', 'none', 'important');
+            closed = true;
+          }
+        }
+      }
+      if (closed) return 'true';
+      return open ? 'open' : 'false';
+    };
+    window.__kryoAdTool = { unblur: unblur, closeAd: closeAd };
+    if (!window.__kryoAdTimer) window.__kryoAdTimer = setInterval(unblur, 700);
+    unblur();
+  } catch(e){}
+})()"""
+
+/**
  * The browser check for an install. kryo.to sometimes wants Cloudflare's
  * Turnstile check before it makes a download link. Only a browser page can
  * pass it, so this opens kryo.to's game page in a WebView with the account
@@ -170,6 +249,8 @@ fun InstallBrowserDialog(
 
                 override fun onPageFinished(view: WebView?, url: String?) {
                     if (isKryotoPage(url ?: "")) {
+                        // Keep ad overlays from leaving the page blurred.
+                        try { view?.evaluateJavascript(AD_FIX_JS, null) } catch (_: Exception) {}
                         status = if (adClosed) {
                             adClosed = false
                             "Ad closed. Back on the kryo.to game page. Tap Download again."
@@ -200,14 +281,29 @@ fun InstallBrowserDialog(
     }
 
     Dialog(
-        // Back goes back in the page if there is an earlier page. It never
-        // closes this window, so a Back tap cannot cancel the install by mistake.
+        // Back closes an open ad first and goes back to the game page. Only
+        // when the game page is open with no ad does Back cancel the install.
         onDismissRequest = {
-            val canGoBack = try { web.canGoBack() } catch (e: Exception) { false }
-            if (canGoBack) {
-                web.goBack()
+            val current = try { web.url } catch (e: Exception) { null }
+            if (current != null && current.startsWith("http") && !isKryotoPage(current)) {
+                // An ad page or another site is showing: close it and reload the game page.
+                bounceFromAd(web)
             } else {
-                status = "No earlier page to go back to. Close the ad on the page, or tap Close at the top to cancel."
+                val js = "(function(){try{return window.__kryoAdTool ? window.__kryoAdTool.closeAd() : 'false'}catch(e){return 'false'}})()"
+                try {
+                    web.evaluateJavascript(js) { raw ->
+                        val res = raw?.trim('"') ?: "false"
+                        if (res == "true" || res == "open") {
+                            adClosed = true
+                            status = "Ad closed. Back on the kryo.to game page. Tap Download again."
+                        } else {
+                            val canGoBack = try { web.canGoBack() } catch (e: Exception) { false }
+                            if (canGoBack) web.goBack() else onClose()
+                        }
+                    }
+                } catch (e: Exception) {
+                    onClose()
+                }
             }
         },
         properties = DialogProperties(usePlatformDefaultWidth = false),

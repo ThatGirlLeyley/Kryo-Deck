@@ -2,6 +2,10 @@
 
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
+## Build 89
+- Download window Back gesture: if an ad page or another site is showing, Back closes it and goes back to the kryo.to game page. If an ad overlay is open on the game page, Back closes the overlay (or hides its blurring backdrop). Only when the game page is open with no ad does Back cancel the install.
+- The ad overlay no longer leaves the page blurred: a small script in the game page removes blur from the overlay and its backdrop while the page is open.
+
 ## Build 88
 - Download window: the system Back gesture no longer closes the window and cancels the install. Back goes to the earlier page if there is one. With no earlier page, it shows a hint instead: close the ad on the page, or tap Close at the top to cancel.
 
