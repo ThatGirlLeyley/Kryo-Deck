@@ -8,6 +8,7 @@ import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.os.Build
 import android.widget.Toast
+import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -19,12 +20,21 @@ import java.net.URL
  * Updates come from the "kryodeck-beta" release on this fork's GitHub page.
  * The release body holds "versionCode=N"; the asset is kryodeck.apk.
  * Android always asks the user to confirm the install; an app without root
- * cannot install silently.
+ * cannot install silently. If the prompt cannot be opened, the downloaded APK
+ * is handed to the system installer instead, and the reason is kept in lastError.
  */
 object Updater {
     private const val RELEASE = "https://api.github.com/repos/blankedblaze-a11y/Kryo-Deck/releases/tags/kryodeck-beta"
 
     data class Info(val versionCode: Int, val apkUrl: String)
+
+    /** Last update error, shown in Settings. Cleared when a new update starts. */
+    @Volatile
+    var lastError: String? = null
+
+    /** The APK downloaded by the last update attempt, if any. */
+    @Volatile
+    var downloaded: File? = null
 
     fun installedVersionCode(ctx: Context): Int {
         val pm = ctx.packageManager
@@ -64,15 +74,23 @@ object Updater {
     }
 
     suspend fun downloadAndInstall(ctx: Context, info: Info): String = withContext(Dispatchers.IO) {
+        lastError = null
+        val apk = File(ctx.cacheDir, "kryodeck-update.apk")
         try {
-            val apk = File(ctx.cacheDir, "kryodeck-update.apk")
             val conn = (URL(info.apkUrl).openConnection() as HttpURLConnection).apply {
                 connectTimeout = 15000
                 readTimeout = 60000
                 setRequestProperty("User-Agent", "Kryodeck")
             }
             conn.inputStream.use { input -> apk.outputStream().use { input.copyTo(it) } }
+        } catch (e: Exception) {
+            val msg = "Download failed: ${e.message ?: e.javaClass.simpleName}"
+            lastError = msg
+            return@withContext msg
+        }
+        downloaded = apk
 
+        try {
             val pi = ctx.packageManager.packageInstaller
             val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
             params.setSize(apk.length())
@@ -91,7 +109,24 @@ object Updater {
             }
             "Install prompt opened"
         } catch (e: Exception) {
-            "Update failed: ${e.message ?: "unknown error"}"
+            val msg = "Install session failed: ${e.message ?: e.javaClass.simpleName}"
+            lastError = msg
+            val fallback = openSystemInstaller(ctx, apk)
+            if (fallback == null) "$msg. Opened the system installer instead." else "$msg. $fallback"
+        }
+    }
+
+    /** Opens the downloaded APK with Android's own installer. Returns an error text, or null on success. */
+    fun openSystemInstaller(ctx: Context, apk: File): String? {
+        return try {
+            val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", apk)
+            val open = Intent(Intent.ACTION_VIEW)
+                .setDataAndType(uri, "application/vnd.android.package-archive")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            ctx.startActivity(open)
+            null
+        } catch (e: Exception) {
+            "Could not open the system installer: ${e.message ?: e.javaClass.simpleName}"
         }
     }
 }
@@ -103,24 +138,42 @@ class InstallReceiver : BroadcastReceiver() {
 
     override fun onReceive(ctx: Context, intent: Intent) {
         val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
-        if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
-            // Android hands the installer's confirm screen back to us; open it.
-            val confirm = if (Build.VERSION.SDK_INT >= 33) {
-                intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
-            } else {
-                @Suppress("DEPRECATION")
-                intent.getParcelableExtra(Intent.EXTRA_INTENT)
+        when (status) {
+            PackageInstaller.STATUS_PENDING_USER_ACTION -> {
+                // Android hands the installer's confirm screen back to us; open it.
+                val confirm = if (Build.VERSION.SDK_INT >= 33) {
+                    intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(Intent.EXTRA_INTENT)
+                }
+                var reason: String? = null
+                if (confirm != null) {
+                    try {
+                        confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        ctx.startActivity(confirm)
+                        return
+                    } catch (e: Exception) {
+                        reason = "Could not open the install prompt: ${e.message ?: e.javaClass.simpleName}"
+                    }
+                } else {
+                    reason = "Install prompt missing (Android gave no prompt intent)"
+                }
+                // Fallback: hand the downloaded APK to the system installer.
+                val apk = Updater.downloaded
+                val fallback = if (apk != null && apk.exists()) Updater.openSystemInstaller(ctx, apk) else "No downloaded APK to open"
+                Updater.lastError = listOfNotNull(reason, fallback).joinToString(". ")
             }
-            if (confirm != null) {
-                confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                ctx.startActivity(confirm)
-                return
+            PackageInstaller.STATUS_SUCCESS -> {
+                Updater.lastError = null
+                Toast.makeText(ctx, "Kryodeck updated", Toast.LENGTH_LONG).show()
+            }
+            else -> {
+                val detail = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
+                val msg = "Install failed (status $status)" + if (detail.isNullOrBlank()) "" else ": $detail"
+                Updater.lastError = msg
+                Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
             }
         }
-        val msg = when (status) {
-            PackageInstaller.STATUS_SUCCESS -> "Kryodeck updated"
-            else -> "Update not installed"
-        }
-        Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
     }
 }

@@ -58,6 +58,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.io.File
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -307,8 +308,17 @@ fun MainScreen(
     val scope = rememberCoroutineScope()
     var update by remember { mutableStateOf<Updater.Info?>(null) }
     var updateMsg by remember { mutableStateOf<String?>(null) }
+    var updateError by remember { mutableStateOf<String?>(null) }
+    var downloadedApk by remember { mutableStateOf<File?>(null) }
     val buildNumber = remember { Updater.installedVersionCode(ctx) }
     LaunchedEffect(Unit) { update = Updater.check(ctx) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            updateError = Updater.lastError
+            downloadedApk = Updater.downloaded
+            delay(1000)
+        }
+    }
     val checkUpdate: () -> Unit = {
         scope.launch {
             updateMsg = "Checking..."
@@ -372,7 +382,10 @@ fun MainScreen(
                 ) {
                     Column(Modifier.weight(1f)) {
                         Text("New build ${update!!.versionCode}", fontWeight = FontWeight.Bold)
-                        Text(updateMsg ?: "Ready to update", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            updateError ?: updateMsg ?: "Ready to update",
+                            color = if (updateError != null) Color(0xFFFF6B6B) else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                     Button(onClick = installUpdate) { Text("Update now") }
                 }
@@ -400,8 +413,13 @@ fun MainScreen(
                     buildNumber = buildNumber,
                     update = update,
                     updateMsg = updateMsg,
+                    updateError = updateError,
+                    downloadedApk = downloadedApk,
                     onCheck = checkUpdate,
                     onInstall = installUpdate,
+                    onOpenInstaller = {
+                        downloadedApk?.let { apk -> Updater.lastError = Updater.openSystemInstaller(ctx, apk) }
+                    },
                     onInput = onInput,
                     onPickDevice = { onDevice(it.id) },
                 )
@@ -460,8 +478,11 @@ fun SettingsScreen(
     buildNumber: Int,
     update: Updater.Info?,
     updateMsg: String?,
+    updateError: String?,
+    downloadedApk: File?,
     onCheck: () -> Unit,
     onInstall: () -> Unit,
+    onOpenInstaller: () -> Unit,
     onInput: (InputMode) -> Unit,
     onPickDevice: (DeviceProfile) -> Unit,
 ) {
@@ -506,11 +527,18 @@ fun SettingsScreen(
         if (updateMsg != null) {
             Text(updateMsg, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+        if (updateError != null) {
+            Text(updateError, color = Color(0xFFFF6B6B))
+        }
         Spacer(Modifier.height(6.dp))
         if (update != null) {
             Button(onClick = onInstall) { Text("Update to build ${update.versionCode}") }
         } else {
             OutlinedButton(onClick = onCheck) { Text("Check for updates") }
+        }
+        if (downloadedApk != null) {
+            Spacer(Modifier.height(6.dp))
+            OutlinedButton(onClick = onOpenInstaller) { Text("Open downloaded APK in system installer") }
         }
 
         Spacer(Modifier.height(20.dp))
