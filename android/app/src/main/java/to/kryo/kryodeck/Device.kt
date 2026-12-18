@@ -19,10 +19,11 @@ object Devices {
     val odin = DeviceProfile("odin", "AYN Odin (Odin 2 / Odin 3)", "Single screen handheld", null)
     val retroid = DeviceProfile("retroid", "Retroid Pocket", "Single screen handheld", null)
     val pixel8a = DeviceProfile("pixel8a", "Google Pixel 8a", "Normal Android phone, one screen", "Google Pixel 8a")
+    val armor28Ultra = DeviceProfile("armor28ultra", "Ulefone Armor 28 Ultra", "Rugged Android phone, one screen, Dimensity 9300+ (Mali GPU)", null)
     val phone = DeviceProfile("phone", "Generic ARM phone", "Normal Android phone, one screen", null)
     val other = DeviceProfile("other", "Other / not listed", "Safe defaults", null)
 
-    val profiles = listOf(thor, thorPro, thorMax, odin, retroid, pixel8a, phone, other)
+    val profiles = listOf(thor, thorPro, thorMax, odin, retroid, pixel8a, armor28Ultra, phone, other)
 
     fun byId(id: String?): DeviceProfile = profiles.firstOrNull { it.id == id } ?: phone
 
@@ -43,6 +44,7 @@ object Devices {
         }
         if (name.contains("retroid")) return retroid to true
         if (name.contains("google") && name.contains("pixel 8a")) return pixel8a to true
+        if (name.contains("ulefone") && (name.contains("armor 28") || name.contains("armor28"))) return armor28Ultra to true
 
         val screens = (ctx.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager).displays.size
         if (screens >= 2) return thor to false
