@@ -1,8 +1,8 @@
 diff --git a/src/emu/entrypoint.c b/src/emu/entrypoint.c
-index 2c7aea2..f768b64 100644
+index 63b1331..baf26d3 100644
 --- a/src/emu/entrypoint.c
 +++ b/src/emu/entrypoint.c
-@@ -29,7 +29,8 @@ void EXPORT my___libc_init(x64emu_t* emu, void* raw_args , void (*onexit)(void)
+@@ -31,7 +31,8 @@ void EXPORT my___libc_init(x64emu_t* emu, void* raw_args , void (*onexit)(void)
      SetRBP(emu, Pop64(emu));    // restore RBP
      emu->quit = 1; // finished!
  }
@@ -12,17 +12,17 @@ index 2c7aea2..f768b64 100644
  EXPORT int32_t my___libc_start_main(x64emu_t* emu, int (*main) (int, char * *, char * *), int argc, char * * ubp_av, void (*init) (void), void (*fini) (void), void (*rtld_fini) (void), void (* stack_end))
  {
      (void)argc; (void)ubp_av; (void)fini; (void)rtld_fini; (void)stack_end;
-@@ -144,4 +145,4 @@ int32_t EXPORT my32___libc_start_main(x64emu_t* emu, int *(main) (int, char * *,
+@@ -152,4 +153,4 @@ int32_t EXPORT my32___libc_start_main(x64emu_t* emu, int *(main) (int, char * *,
  }
  #endif
  #endif
 -#endif
 +
 diff --git a/src/libtools/signals.c b/src/libtools/signals.c
-index 2745893..94fd9cd 100644
+index e61f9ed..d3f39ee 100644
 --- a/src/libtools/signals.c
 +++ b/src/libtools/signals.c
-@@ -1754,6 +1754,24 @@ static void atfork_child_dynarec_prot(void)
+@@ -1934,6 +1934,24 @@ static void atfork_child_dynarec_prot(void)
      #endif
  }
  #endif
@@ -47,7 +47,7 @@ index 2745893..94fd9cd 100644
  void init_signal_helper(box64context_t* context)
  {
      // setup signal handling
-@@ -1773,6 +1791,11 @@ void init_signal_helper(box64context_t* context)
+@@ -1955,6 +1973,11 @@ void init_signal_helper(box64context_t* context)
      action.sa_flags = SA_SIGINFO | SA_RESTART | SA_NODEFER;
      action.sa_sigaction = my_box64signalhandler;
      sigaction(SIGABRT, &action, NULL);
@@ -60,10 +60,10 @@ index 2745893..94fd9cd 100644
      pthread_once(&sigstack_key_once, sigstack_key_alloc);
  #ifdef USE_SIGNAL_MUTEX
 diff --git a/src/libtools/threads.c b/src/libtools/threads.c
-index 04d3278..eec602c 100644
+index a5a807c..e2e1f7c 100644
 --- a/src/libtools/threads.c
 +++ b/src/libtools/threads.c
-@@ -416,7 +416,7 @@ EXPORT int my_pthread_attr_getguardsize(x64emu_t* emu, pthread_attr_t* attr, siz
+@@ -426,7 +426,7 @@ EXPORT int my_pthread_attr_getguardsize(x64emu_t* emu, pthread_attr_t* attr, siz
  }
  EXPORT int my_pthread_attr_getinheritsched(x64emu_t* emu, pthread_attr_t* attr, int* sched)
  {
@@ -72,7 +72,7 @@ index 04d3278..eec602c 100644
  	(void)emu;
  	PTHREAD_ATTR_ALIGN(attr);
  	return pthread_attr_getinheritsched(PTHREAD_ATTR(attr), sched);
-@@ -526,7 +526,7 @@ EXPORT int my_pthread_attr_setguardsize(x64emu_t* emu, pthread_attr_t* attr, siz
+@@ -538,7 +538,7 @@ EXPORT int my_pthread_attr_setguardsize(x64emu_t* emu, pthread_attr_t* attr, siz
  }
  EXPORT int my_pthread_attr_setinheritsched(x64emu_t* emu, pthread_attr_t* attr, int sched)
  {
@@ -81,7 +81,7 @@ index 04d3278..eec602c 100644
  	(void)emu;
  	PTHREAD_ATTR_ALIGN(attr);
  	int ret = pthread_attr_setinheritsched(PTHREAD_ATTR(attr), sched);
-@@ -1038,7 +1038,7 @@ EXPORT int my_pthread_mutexattr_getkind_np(x64emu_t* emu, my_mutexattr_t *attr,
+@@ -1056,7 +1056,7 @@ EXPORT int my_pthread_mutexattr_getkind_np(x64emu_t* emu, my_mutexattr_t *attr,
  }
  EXPORT int my_pthread_mutexattr_getprotocol(x64emu_t* emu, my_mutexattr_t *attr, void* p)
  {
@@ -90,7 +90,7 @@ index 04d3278..eec602c 100644
  	(void)emu;
  	my_mutexattr_t mattr = {0};
  	mattr.x86 = attr->x86;
-@@ -1102,7 +1102,7 @@ EXPORT int my_pthread_mutexattr_setprioceiling(x64emu_t* emu, my_mutexattr_t *at
+@@ -1120,7 +1120,7 @@ EXPORT int my_pthread_mutexattr_setprioceiling(x64emu_t* emu, my_mutexattr_t *at
  }
  EXPORT int my_pthread_mutexattr_setprotocol(x64emu_t* emu, my_mutexattr_t *attr, int p)
  {
@@ -100,20 +100,20 @@ index 04d3278..eec602c 100644
  	my_mutexattr_t mattr = {0};
  	mattr.x86 = attr->x86;
 diff --git a/src/steam.c b/src/steam.c
-index 4a0323a..0ca8ecd 100644
+index 1c96f4b..f49166e 100644
 --- a/src/steam.c
 +++ b/src/steam.c
-@@ -4,7 +4,9 @@
- #include <sys/wait.h>
+@@ -6,7 +6,9 @@
  #include <unistd.h>
  #include <errno.h>
+ #include <fcntl.h>
 +#ifndef ANDROID
  #include <glob.h>
 +#endif
  #include <unistd.h>
  
  #include "debug.h"
-@@ -15,6 +17,7 @@
+@@ -17,6 +19,7 @@
  #define MAX_PATH 4096
  #endif
  
@@ -121,7 +121,7 @@ index 4a0323a..0ca8ecd 100644
  static void create_lib_symlink(const char* lib)
  {
      char file[MAX_PATH] = {0};
-@@ -62,6 +65,10 @@ static void create_libs_symlink(const char* folder)
+@@ -65,6 +68,10 @@ static void create_libs_symlink(const char* folder)
      }
  }
  
@@ -133,10 +133,10 @@ index 4a0323a..0ca8ecd 100644
  {
      // skip all the parameter, but parse some of them
 diff --git a/src/wrapped/generated/functions_list.txt b/src/wrapped/generated/functions_list.txt
-index 47f4c0d..1296534 100644
+index 647fee4..ae18f8f 100644
 --- a/src/wrapped/generated/functions_list.txt
 +++ b/src/wrapped/generated/functions_list.txt
-@@ -4224,6 +4224,7 @@
+@@ -4263,6 +4263,7 @@
  #() iFEpuvvppp -> iFEpuppp
  wrappedalure:
  wrappedalut:
@@ -144,11 +144,82 @@ index 47f4c0d..1296534 100644
  wrappedanl:
  wrappedatk:
  - vFp:
+@@ -5588,6 +5589,7 @@ wrappedlibc:
+   - free
+ - iFv:
+   - __getpagesize
++  - __res_init
+   - fork
+   - getpagesize
+   - sched_getcpu
+@@ -5625,6 +5627,12 @@ wrappedlibc:
+ - LFp:
+   - malloc_usable_size
+ - pFv:
++  - __ctype_b_loc
++  - __ctype_tolower_loc
++  - __ctype_toupper_loc
++  - __errno_location
++  - __h_errno_location
++  - __res_state
+   - get_current_dir_name
+ - pFl:
+   - __sbrk
+@@ -5900,6 +5908,8 @@ wrappedlibc:
+   - qsort
+ - vFppiV:
+   - makecontext
++- vFppup:
++  - __assert_fail
+ - vFpppp:
+   - __libc_init
+ - iFiiip:
+diff --git a/src/wrapped/generated/wrappedlibctypes.h b/src/wrapped/generated/wrappedlibctypes.h
+index 81164c6..a1dc030 100644
+--- a/src/wrapped/generated/wrappedlibctypes.h
++++ b/src/wrapped/generated/wrappedlibctypes.h
+@@ -91,6 +91,7 @@ typedef void (*vFiipV_t)(int32_t, int32_t, void*, ...);
+ typedef void (*vFiipA_t)(int32_t, int32_t, void*, va_list);
+ typedef void (*vFpLLp_t)(void*, uintptr_t, uintptr_t, void*);
+ typedef void (*vFppiV_t)(void*, void*, int32_t, ...);
++typedef void (*vFppup_t)(void*, void*, uint32_t, void*);
+ typedef void (*vFpppp_t)(void*, void*, void*, void*);
+ typedef int32_t (*iFiiip_t)(int32_t, int32_t, int32_t, void*);
+ typedef int32_t (*iFiiiN_t)(int32_t, int32_t, int32_t, ...);
+@@ -158,6 +159,7 @@ typedef int32_t (*iFppipppp_t)(void*, void*, int32_t, void*, void*, void*, void*
+ 	GO(cnd_destroy, vFp_t) \
+ 	GO(free, vFp_t) \
+ 	GO(__getpagesize, iFv_t) \
++	GO(__res_init, iFv_t) \
+ 	GO(fork, iFv_t) \
+ 	GO(getpagesize, iFv_t) \
+ 	GO(sched_getcpu, iFv_t) \
+@@ -185,6 +187,12 @@ typedef int32_t (*iFppipppp_t)(void*, void*, int32_t, void*, void*, void*, void*
+ 	GO(sysconf, lFi_t) \
+ 	GO(getauxval, LFL_t) \
+ 	GO(malloc_usable_size, LFp_t) \
++	GO(__ctype_b_loc, pFv_t) \
++	GO(__ctype_tolower_loc, pFv_t) \
++	GO(__ctype_toupper_loc, pFv_t) \
++	GO(__errno_location, pFv_t) \
++	GO(__h_errno_location, pFv_t) \
++	GO(__res_state, pFv_t) \
+ 	GO(get_current_dir_name, pFv_t) \
+ 	GO(__sbrk, pFl_t) \
+ 	GO(sbrk, pFl_t) \
+@@ -395,6 +403,7 @@ typedef int32_t (*iFppipppp_t)(void*, void*, int32_t, void*, void*, void*, void*
+ 	GO(__vsyslog_chk, vFiipA_t) \
+ 	GO(qsort, vFpLLp_t) \
+ 	GO(makecontext, vFppiV_t) \
++	GO(__assert_fail, vFppup_t) \
+ 	GO(__libc_init, vFpppp_t) \
+ 	GO(epoll_ctl, iFiiip_t) \
+ 	GO(semctl, iFiiiN_t) \
 diff --git a/src/wrapped/wrappedlibc.c b/src/wrapped/wrappedlibc.c
-index c995a0c..6646f16 100644
+index 72a8c5d..db9e4a0 100644
 --- a/src/wrapped/wrappedlibc.c
 +++ b/src/wrapped/wrappedlibc.c
-@@ -3455,8 +3455,109 @@ void InitCpuModel()
+@@ -4108,8 +4108,109 @@ void InitCpuModel()
  #endif
  
  #ifdef ANDROID
@@ -259,10 +330,10 @@ index c995a0c..6646f16 100644
  #else
  EXPORT const unsigned short int *my___ctype_b;
 diff --git a/src/wrapped/wrappedlibc_private.h b/src/wrapped/wrappedlibc_private.h
-index c147d76..65d67fd 100644
+index 9d53f3a..e9ebb23 100644
 --- a/src/wrapped/wrappedlibc_private.h
 +++ b/src/wrapped/wrappedlibc_private.h
-@@ -53,7 +53,11 @@ GOM(__asprintf, iFEppV)
+@@ -54,7 +54,11 @@ GOM(__asprintf, iFEppV)
  GOWM(asprintf, iFEppV)
  GOM(__asprintf_chk, iFEpipV)
  GO(__assert, vFppi)
@@ -273,8 +344,8 @@ index c147d76..65d67fd 100644
 +#endif
  GO(__assert_perror_fail, vFipup)
  GOM(atexit, iFEp)
- GO(atof, dFp)
-@@ -196,13 +200,25 @@ DATA(_ctype_, 8)
+ GOM(at_quick_exit, iFEp)
+@@ -218,13 +222,25 @@ DATA(_ctype_, 8)
  #else
  DATA(__ctype_b, 8)
  #endif
@@ -300,7 +371,7 @@ index c147d76..65d67fd 100644
  //DATAB(__curbrk, 
  GO(cuserid, pFp)
  GOM(__cxa_atexit, iFEppp)
-@@ -315,7 +331,11 @@ GO(erand48, dFp)
+@@ -337,7 +353,11 @@ GO(erand48, dFp)
  GOW(erand48_r, iFppp)
  GOM(err, vFEipV)
  //DATAB(errno, 
@@ -312,7 +383,7 @@ index c147d76..65d67fd 100644
  GOWM(error, vFEiipV)
  GOWM(error_at_line, vFEiipupV)
  //DATAB(error_message_count, 4)
-@@ -775,7 +795,11 @@ GOW(hdestroy, vFv)
+@@ -804,7 +824,11 @@ GOW(hdestroy, vFv)
  GOW(hdestroy_r, vFp)
  //DATA(h_errlist, 
  //DATAB(__h_errno, 
@@ -324,7 +395,7 @@ index c147d76..65d67fd 100644
  GO(herror, vFp)
  #ifdef STATICBUILD
  //GO(host2netname, 
-@@ -1691,7 +1715,11 @@ GOW(re_set_registers, vFppupp)
+@@ -1739,7 +1763,11 @@ GOW(re_set_registers, vFppupp)
  GOW(re_set_syntax, LFL)
  //DATAB(_res_hconf, 
  GO(__res_iclose, vFpi)
@@ -336,7 +407,7 @@ index c147d76..65d67fd 100644
  GO(__res_nclose, vFp)
  GO(__res_ninit, iFp)
  GO(res_nsearch, iFppiipi)
-@@ -1705,7 +1733,11 @@ GO(res_nsearch, iFppiipi)
+@@ -1753,7 +1781,11 @@ GO(res_nsearch, iFppiipi)
  #else
  GO(__res_randomid, uFv)
  #endif

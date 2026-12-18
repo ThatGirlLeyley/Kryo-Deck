@@ -1,12 +1,12 @@
 #!/bin/sh
-# Builds Box64 v0.4.4 for Android arm64 and installs it as app/src/main/jniLibs/arm64-v8a/libbox64.so.
+# Builds Box64 v0.4.5-2 for Android arm64 and installs it as app/src/main/jniLibs/arm64-v8a/libbox64.so.
 # Needs: git, cmake 3.20+, an Android NDK (r27 tested), and network access.
 # Usage: NDK=/path/to/android-ndk ./build-box64-android.sh
 set -e
 NDK="${NDK:?Set NDK to your Android NDK folder (r27c tested)}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 WORK="${WORK:-/tmp/box64-android-build}"
-VERSION=v0.4.4
+VERSION=v0.4.5-2
 rm -rf "$WORK" && mkdir -p "$WORK" && cd "$WORK"
 git clone --depth 1 --branch "$VERSION" https://github.com/ptitSeb/box64.git src
 # Small Android/bionic patches (see box64/android.patch):
@@ -20,6 +20,8 @@ git clone --depth 1 --branch "$VERSION" https://github.com/ptitSeb/box64.git src
 #  5. wrappedlibc: bionic lacks glibc's __errno_location, __assert_fail, __ctype_*_loc,
 #     __h_errno_location, __res_init and __res_state. Add my_ versions (ctype tables built
 #     with bionic's ctype functions) so glibc-built Wine libraries load on Android.
+#  v0.4.5-2 also brings upstream's improved 16 KB page size handling, needed for Wine
+#  on phones whose kernel uses 16 KB pages (Pixel 8a).
 # The android-28 target is needed for posix_spawn in bionic (Box64.runTest checks API >= 28).
 patch -p1 -d src < "$HERE/android.patch"
 mkdir build && cd build

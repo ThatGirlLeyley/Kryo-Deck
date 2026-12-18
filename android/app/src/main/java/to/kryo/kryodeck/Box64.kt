@@ -8,7 +8,7 @@ import java.io.File
 import java.util.concurrent.TimeUnit
 
 /**
- * Box64 (MIT, https://github.com/ptitSeb/box64, v0.4.4) runs x86_64 programs
+ * Box64 (MIT, https://github.com/ptitSeb/box64, v0.4.5-2) runs x86_64 programs
  * on ARM64. It ships inside the APK as lib/arm64-v8a/libbox64.so so Android
  * allows executing it from the native library folder, after extraction
  * (android:extractNativeLibs="true").

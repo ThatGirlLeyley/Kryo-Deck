@@ -244,10 +244,11 @@ object Wine {
             reader.join(2000)
             val text = out.toString().trim()
             val exit = p.exitValue()
+            val pageSize = try { android.system.Os.sysconf(android.system.OsConstants._SC_PAGESIZE) } catch (_: Exception) { 0L }
             if (exit == 0 && text.contains(SNOW_OK_MARK)) {
-                "OK: SNOW runs a Windows program\nexit $exit\n$text"
+                "OK: SNOW runs a Windows program\npage size: $pageSize\nexit $exit\n$text"
             } else {
-                "FAILED: SNOW test exited with $exit\n$text"
+                "FAILED: SNOW test exited with $exit (page size: $pageSize)\n$text"
             }
         } catch (e: Exception) {
             "Could not start SNOW: ${e.message ?: e.javaClass.simpleName}"
