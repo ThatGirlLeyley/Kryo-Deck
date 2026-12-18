@@ -560,6 +560,28 @@ fun SettingsScreen(
                 modifier = Modifier.padding(top = 4.dp),
             )
         }
+        var glibcTest by remember { mutableStateOf<String?>(null) }
+        var glibcTesting by remember { mutableStateOf(false) }
+        OutlinedButton(
+            enabled = !glibcTesting,
+            onClick = {
+                glibcTesting = true
+                glibcTest = null
+                testScope.launch {
+                    glibcTest = Wine.runGlibcTest(ctx)
+                    glibcTesting = false
+                }
+            },
+        ) { Text(if (glibcTesting) "Running glibc test..." else "Test glibc (dynamic x86_64 program)") }
+        if (glibcTest != null) {
+            Text(
+                glibcTest ?: "",
+                fontFamily = FontFamily.Monospace,
+                fontSize = 12.sp,
+                color = if ((glibcTest ?: "").startsWith("OK:")) MaterialTheme.colorScheme.primary else Color(0xFFFF6B6B),
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        }
         Spacer(Modifier.height(6.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             OutlinedButton(onClick = {

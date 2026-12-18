@@ -37,3 +37,16 @@ patches (see `android/box64/`).
 - In the APK: `lib/arm64-v8a/libbox64.so` (executed from the extracted native library folder)
 
 The tiny x86_64 test program `box64-test.x86_64` is Kryodeck's own code.
+
+# x86_64 glibc runtime (GNU C Library)
+
+Frost carries a small set of x86_64 Linux shared libraries from the GNU C
+Library (glibc 2.39, Ubuntu 24.04): `ld-linux-x86-64.so.2`, `libc.so.6`,
+`libm.so.6`, `libdl.so.2`, `libpthread.so.0`, `librt.so.1` and `libgcc_s.so.1`
+(GCC runtime library exception). They are LGPL-2.1-or-later / GPL-3.0-or-later
+with the GCC runtime exception (libgcc_s), and are used only as separate
+shared libraries, unmodified, in the APK assets under `x64libs/`.
+
+- Source: https://sourceware.org/git/glibc.git (glibc 2.39), https://gcc.gnu.org (libgcc)
+- Licenses: https://www.gnu.org/licenses/lgpl-2.1.html, https://gcc.gnu.org/onlinedocs/libstdc++/manual/license.html
+- The tiny test program `hello-dyn.x86_64` is Kryodeck's own code.
