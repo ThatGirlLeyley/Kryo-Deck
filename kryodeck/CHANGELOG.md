@@ -2,6 +2,10 @@
 
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
+## Build 62
+- Phone build codename fixed from DECKERD to DECKARD. The build flavour and DRIVER_ID are now `deckard`.
+- README now has the graphics driver design plan and the two name Easter eggs.
+
 ## Build 61
 - In-app update now shows a small "What's new" pop-up with the changelog before installing. The pop-up text can be selected and copied.
 - GitHub release notes include this changelog.
