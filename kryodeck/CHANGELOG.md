@@ -2,6 +2,9 @@
 
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
+## Build 64
+- Test SNOW with Debug log On now starts `wineserver` in the foreground. The result shows if it stays alive or its exit code, and the end of its log.
+
 ## Build 63
 - Test SNOW with Debug log On now shows more: run time, whether Wine made a prefix, what is in the prefix and ktmp folders, and any Wine process still running. Wine logging is wider too.
 

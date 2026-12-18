@@ -272,23 +272,54 @@ object Wine {
         }
         val home = rootDir(ctx)
         return@withContext try {
+            val wineEnv = buildMap {
+                put("HOME", home.absolutePath)
+                put("TMPDIR", home.absolutePath)
+                put("WINEPREFIX", prefix.absolutePath)
+                put("WINEDEBUG", if (debug) "err+all,fixme+all,warn+all,trace+server,trace+process,trace+module" else "-all")
+                put("WINEDLLOVERRIDES", "winemenubuilder.exe=d;mscoree,mshtml=")
+                put("BOX64_LOG", if (debug) "1" else "0")
+                put("BOX64_NOBANNER", "1")
+                // Wine lives in <wine>/lib/wine/{x86_64-unix,x86_64-windows}.
+                put("WINEDLLPATH", File(wineDir(ctx), "lib/wine").absolutePath)
+                // Box64 has no wrapped libgcc_s, but Wine's ntdll.so needs
+                // libgcc_s.so.1. Box64 takes the x86_64 one from our x64 lib
+                // folder, so it must be in BOX64_LD_LIBRARY_PATH.
+                put("BOX64_LD_LIBRARY_PATH", libDir(ctx).absolutePath)
+            }
+            // Debug only: run wineserver ourselves in the foreground, so its log and
+            // exit code are visible. Wine finds its socket and uses this server.
+            val serverOut = StringBuilder()
+            var server: Process? = null
+            if (debug) {
+                val spb = ProcessBuilder(lib.absolutePath, File(wineDir(ctx), "bin/wineserver").absolutePath, "-f", "-d")
+                spb.directory(prefix)
+                spb.redirectErrorStream(true)
+                spb.environment().putAll(wineEnv)
+                server = try { spb.start() } catch (_: Exception) { null }
+                server?.let { sp ->
+                    Thread {
+                        try {
+                            sp.inputStream.bufferedReader().use { r ->
+                                var line = r.readLine()
+                                while (line != null) {
+                                    if (serverOut.length < 400000) serverOut.append(line).append('\n')
+                                    line = r.readLine()
+                                }
+                            }
+                        } catch (_: Exception) {}
+                    }.start()
+                    val deadline = System.currentTimeMillis() + 5000
+                    while (sp.isAlive && System.currentTimeMillis() < deadline && !serverOut.contains("wineserver: starting")) {
+                        Thread.sleep(100)
+                    }
+                    Thread.sleep(300)
+                }
+            }
             val pb = ProcessBuilder(lib.absolutePath, wine.absolutePath, exe.absolutePath)
             pb.directory(prefix)
             pb.redirectErrorStream(true)
-            val env = pb.environment()
-            env["HOME"] = home.absolutePath
-            env["TMPDIR"] = home.absolutePath
-            env["WINEPREFIX"] = prefix.absolutePath
-            env["WINEDEBUG"] = if (debug) "err+all,fixme+all,warn+all,trace+server,trace+process,trace+module" else "-all"
-            env["WINEDLLOVERRIDES"] = "winemenubuilder.exe=d;mscoree,mshtml="
-            env["BOX64_LOG"] = if (debug) "1" else "0"
-            env["BOX64_NOBANNER"] = "1"
-            // Wine lives in <wine>/lib/wine/{x86_64-unix,x86_64-windows}.
-            env["WINEDLLPATH"] = File(wineDir(ctx), "lib/wine").absolutePath
-            // Box64 has no wrapped libgcc_s, but Wine's ntdll.so needs
-            // libgcc_s.so.1. Box64 takes the x86_64 one from our x64 lib
-            // folder, so it must be in BOX64_LD_LIBRARY_PATH.
-            env["BOX64_LD_LIBRARY_PATH"] = libDir(ctx).absolutePath
+            pb.environment().putAll(wineEnv)
             val started = System.currentTimeMillis()
             val p = pb.start()
             val out = StringBuilder()
@@ -331,6 +362,12 @@ object Wine {
                 append("prefix: ${dirSummary(prefix)}\n")
                 append("ktmp: ${dirSummary(File(prefix, "ktmp"))}\n")
                 append("still running: ${if (left.isEmpty()) "none" else left.joinToString("; ")}\n")
+                server?.let { sp ->
+                    append("server: ${if (sp.isAlive) "still running (killed now)" else "exited ${sp.exitValue()}"}\n")
+                    val slog = serverOut.toString().trim()
+                    if (slog.isNotEmpty()) append("server log tail:\n${slog.takeLast(2500)}\n")
+                    if (sp.isAlive) sp.destroy()
+                }
             }
             "$header\n${snowShowLines(text, debug)}$info"
         } catch (e: Exception) {
