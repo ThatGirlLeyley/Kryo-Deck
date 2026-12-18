@@ -1,6 +1,9 @@
 package to.kryo.kryodeck
 
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -11,6 +14,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -34,20 +38,91 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 
 private val MUTED = Color(0xFF8C8C8C)
+private val ERROR_RED = Color(0xFFFF6B6B)
 
-/** Games tab: the library of games on this phone, in the Games folder. */
+/** Games tab: games on this phone (Games folder) and games on the kryo.to account. */
 @Composable
 fun GamesScreen(ctx: Context) {
     val scope = rememberCoroutineScope()
     val folder = remember { Games.folder(ctx) }
+
+    // Games folder
     var games by remember { mutableStateOf<List<DeviceGame>?>(null) }
 
-    fun refresh() {
+    // kryo.to account
+    var signedIn by remember { mutableStateOf(KryotoAccount.isSignedIn(ctx)) }
+    var accountName by remember { mutableStateOf(KryotoAccount.name(ctx)) }
+    var accountGames by remember { mutableStateOf<List<AccountGame>?>(null) }
+    var accountError by remember { mutableStateOf<String?>(null) }
+    var accountLoading by remember { mutableStateOf(false) }
+    var signIn by remember { mutableStateOf<DeviceSignIn?>(null) }
+    var signInBusy by remember { mutableStateOf(false) }
+    var signInError by remember { mutableStateOf<String?>(null) }
+
+    fun loadFolder() {
         scope.launch { games = Games.scan(ctx) }
     }
 
+    fun loadAccount() {
+        if (!KryotoAccount.isSignedIn(ctx)) return
+        scope.launch {
+            accountLoading = true
+            val r = KryotoAccount.library(ctx)
+            accountLoading = false
+            r.onSuccess {
+                accountGames = it
+                accountError = null
+            }.onFailure {
+                accountError = it.message ?: "Can't load your kryo.to games."
+                if ((it as? AccountException)?.code == 401) {
+                    KryotoAccount.signOut(ctx)
+                    signedIn = false
+                    accountName = ""
+                    accountGames = null
+                }
+            }
+        }
+    }
+
+    fun beginSignIn() {
+        signInError = null
+        signInBusy = true
+        scope.launch {
+            val r = KryotoAccount.startSignIn()
+            signInBusy = false
+            r.onSuccess { signIn = it }
+                .onFailure { signInError = it.message ?: "Could not start sign-in." }
+        }
+    }
+
+    fun openUrl(url: String) {
+        try {
+            ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        } catch (e: Exception) {
+            signInError = "No browser to open kryo.to/link."
+        }
+    }
+
     // Scan on first open, and again when the tab comes back.
-    LaunchedEffect(Unit) { refresh() }
+    LaunchedEffect(Unit) {
+        loadFolder()
+        loadAccount()
+    }
+
+    // Wait for the person to approve the code on kryo.to/link.
+    LaunchedEffect(signIn) {
+        val s = signIn ?: return@LaunchedEffect
+        val r = KryotoAccount.waitForSignIn(ctx, s)
+        r.onSuccess { who ->
+            signIn = null
+            accountName = who
+            signedIn = true
+            loadAccount()
+        }.onFailure {
+            signInError = it.message ?: "Sign-in did not finish."
+            signIn = null
+        }
+    }
 
     Column(
         Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState()),
@@ -59,35 +134,171 @@ fun GamesScreen(ctx: Context) {
         ) {
             Column(Modifier.weight(1f)) {
                 Text("Games", fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                Text(
-                    "Games on this phone",
-                    fontSize = 14.sp,
-                    color = MUTED,
-                )
+                Text("Games on this phone and on your kryo.to account", fontSize = 14.sp, color = MUTED)
             }
             Spacer(Modifier.width(8.dp))
-            OutlinedButton(onClick = { games = null; refresh() }, enabled = games != null) {
-                Text("Refresh")
+            OutlinedButton(
+                onClick = {
+                    games = null
+                    accountGames = null
+                    loadFolder()
+                    loadAccount()
+                },
+                enabled = games != null && !accountLoading,
+            ) { Text("Refresh") }
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        // ---------- kryo.to account ----------
+        Text("On your kryo.to account", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+
+        if (!signedIn) {
+            Text(
+                "Sign in to see the games on your kryo.to account here.",
+                fontSize = 13.sp,
+                color = MUTED,
+                modifier = Modifier.padding(top = 2.dp, bottom = 8.dp),
+            )
+            val s = signIn
+            if (s == null) {
+                Button(onClick = { beginSignIn() }, enabled = !signInBusy) {
+                    Text(if (signInBusy) "Starting..." else "Sign in to kryo.to")
+                }
+            } else {
+                Column(
+                    Modifier.fillMaxWidth().background(MaterialThemeSurface, RoundedCornerShape(10.dp)).padding(14.dp),
+                ) {
+                    Text("Your sign-in code", fontSize = 13.sp, color = MUTED)
+                    Text(
+                        s.userCode,
+                        fontSize = 30.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 4.sp,
+                        modifier = Modifier.padding(top = 4.dp, bottom = 8.dp),
+                    )
+                    Text(
+                        "Open kryo.to/link on any device, sign in, and approve this code. " +
+                            "This screen moves on by itself when it is approved.",
+                        fontSize = 13.sp,
+                        color = MUTED,
+                        modifier = Modifier.padding(bottom = 10.dp),
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Button(onClick = { openUrl(s.verifyUrl) }) { Text("Open kryo.to/link") }
+                        Spacer(Modifier.width(8.dp))
+                        OutlinedButton(onClick = {
+                            signIn = null
+                            signInError = null
+                        }) { Text("Cancel") }
+                    }
+                    Row(
+                        Modifier.padding(top = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CircularProgressIndicator(Modifier.width(16.dp).height(16.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Waiting for approval...", fontSize = 13.sp, color = MUTED)
+                    }
+                }
+            }
+            signInError?.let {
+                Text(it, color = ERROR_RED, fontSize = 14.sp, modifier = Modifier.padding(top = 8.dp))
+            }
+        } else {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "Signed in as ${accountName.ifEmpty { "kryo.to account" }}",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(8.dp))
+                OutlinedButton(onClick = {
+                    KryotoAccount.signOut(ctx)
+                    signedIn = false
+                    accountName = ""
+                    accountGames = null
+                    accountError = null
+                }) { Text("Sign out") }
+            }
+            accountError?.let {
+                Text(it, color = ERROR_RED, fontSize = 14.sp, modifier = Modifier.padding(vertical = 5.dp))
+                if (it.contains("Sign in again", ignoreCase = true)) {
+                    OutlinedButton(onClick = { beginSignIn() }) { Text("Sign in again") }
+                }
+            }
+            val list = accountGames
+            if (list == null) {
+                Text(
+                    if (accountLoading) "Loading your kryo.to games..." else "No account games loaded yet.",
+                    fontSize = 13.sp,
+                    color = MUTED,
+                    modifier = Modifier.padding(vertical = 6.dp),
+                )
+            } else if (list.isEmpty()) {
+                Text(
+                    "No games saved on your kryo.to account yet.",
+                    fontSize = 14.sp,
+                    color = MUTED,
+                    modifier = Modifier.padding(vertical = 8.dp),
+                )
+            } else {
+                Text(
+                    "${list.size} game${if (list.size == 1) "" else "s"} on your account",
+                    fontSize = 13.sp,
+                    color = MUTED,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+                list.forEach { g ->
+                    HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(g.title, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
+                            Text(
+                                "${g.statusLabel}  ·  Size: ${g.size ?: "unknown"}",
+                                fontSize = 13.sp,
+                                color = MUTED,
+                                modifier = Modifier.padding(top = 2.dp),
+                            )
+                            Text(
+                                "Can play with: ${g.kind.canPlay}",
+                                fontSize = 13.sp,
+                                color = MUTED,
+                            )
+                        }
+                    }
+                }
             }
         }
 
+        Spacer(Modifier.height(18.dp))
+        HorizontalDivider()
+        Spacer(Modifier.height(12.dp))
+
+        // ---------- Games folder ----------
+        Text("On this phone", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
         Text(
             "Games folder: ${folder.path}",
             fontSize = 12.sp,
             color = MUTED,
-            modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
+            modifier = Modifier.padding(top = 4.dp, bottom = 2.dp),
         )
         Text(
             "Put each game in its own folder inside the Games folder, then tap Refresh.",
             fontSize = 13.sp,
             color = MUTED,
-            modifier = Modifier.padding(bottom = 10.dp),
+            modifier = Modifier.padding(bottom = 6.dp),
         )
 
         val list = games
         if (list == null) {
             Row(
-                Modifier.fillMaxWidth().padding(vertical = 24.dp),
+                Modifier.fillMaxWidth().padding(vertical = 20.dp),
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -97,10 +308,10 @@ fun GamesScreen(ctx: Context) {
             }
         } else if (list.isEmpty()) {
             Text(
-                "No games yet. The Games folder is empty.",
-                fontSize = 15.sp,
+                "No games in the Games folder yet.",
+                fontSize = 14.sp,
                 color = MUTED,
-                modifier = Modifier.padding(vertical = 20.dp),
+                modifier = Modifier.padding(vertical = 12.dp),
             )
         } else {
             Text(
@@ -161,3 +372,5 @@ fun GamesScreen(ctx: Context) {
         )
     }
 }
+
+private val MaterialThemeSurface = Color(0xFF141414)

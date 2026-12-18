@@ -67,8 +67,11 @@ What it does now (v0.1, skeleton):
   game: GameNative add-on; Android app: Android installer; Linux ARM game:
   Kryoto player, not built yet), plus a per-game "Use Turnip driver" tick saved
   for later. The PC pairing code (`Kryoto.kt`) is still in the repo but the
-  tab no longer shows it. GameNative (maybe an Android recomp launcher) will be
-  an optional add-on download, not required.
+  tab no longer shows it. The tab also signs in to kryo.to (device code at
+  kryo.to/link) and lists the games saved on the account with title, status,
+  size from the game's kryo.to page (or "unknown") and what can play them.
+  GameNative (maybe an Android recomp launcher) will be an optional add-on
+  download, not required.
 - **Cleanup (code kept, tab hidden for now):** pick a folder with Android's
   folder picker, scan for junk, delete ticked items after a confirm screen,
   and keep a short history. The Cleanup tab was replaced by the Store tab;
