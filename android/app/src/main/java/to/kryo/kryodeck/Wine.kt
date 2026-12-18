@@ -181,10 +181,27 @@ object Wine {
      * extracts Wine (~51 MB) into filesDir/kryoto/runtime/wine and makes the
      * container prefix (the first wineboot can be slow under Box64).
      */
+    /** Kills wine/wineserver processes left from an earlier test run (same app only). */
+    private fun killStaleWine() {
+        val myPid = android.os.Process.myPid()
+        val proc = File("/proc")
+        proc.listFiles()?.forEach { dir ->
+            val pid = dir.name.toIntOrNull() ?: return@forEach
+            if (pid == myPid || pid <= 1) return@forEach
+            val cmd = try {
+                File(dir, "cmdline").readBytes().toString(Charsets.UTF_8).replace('\u0000', ' ')
+            } catch (_: Exception) { return@forEach }
+            if (cmd.contains("kryoto/runtime/wine") || cmd.contains("wineserver")) {
+                try { android.system.Os.kill(pid, android.system.OsConstants.SIGKILL) } catch (_: Exception) {}
+            }
+        }
+    }
+
     suspend fun runSnowTest(ctx: Context): String = withContext(Dispatchers.IO) {
         if (Build.VERSION.SDK_INT < MIN_API) {
             return@withContext "Box64 needs Android 9 (API ${MIN_API}) or newer; this phone is API ${Build.VERSION.SDK_INT}."
         }
+        killStaleWine()
         val lib = Box64.libFile(ctx)
             ?: return@withContext "libbox64.so is not in the native library folder of this install."
         try {
@@ -213,9 +230,9 @@ object Wine {
             env["HOME"] = home.absolutePath
             env["TMPDIR"] = home.absolutePath
             env["WINEPREFIX"] = prefix.absolutePath
-            env["WINEDEBUG"] = "err"
+            env["WINEDEBUG"] = "err+fixme+server+process+module"
             env["WINEDLLOVERRIDES"] = "winemenubuilder.exe=d;mscoree,mshtml="
-            env["BOX64_LOG"] = "1"
+            env["BOX64_LOG"] = "0"
             env["BOX64_NOBANNER"] = "1"
             // Wine lives in <wine>/lib/wine/{x86_64-unix,x86_64-windows}.
             env["WINEDLLPATH"] = File(wineDir(ctx), "lib/wine").absolutePath
