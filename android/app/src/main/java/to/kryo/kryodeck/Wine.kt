@@ -225,12 +225,14 @@ object Wine {
             env["BOX64_LD_LIBRARY_PATH"] = libDir(ctx).absolutePath
             val p = pb.start()
             val out = StringBuilder()
+            var okSeen = false
             val reader = Thread {
                 try {
                     p.inputStream.bufferedReader().use { r ->
                         var line = r.readLine()
                         while (line != null) {
-                            if (out.length < 20000) out.append(line).append('\n')
+                            if (line.contains(SNOW_OK_MARK)) okSeen = true
+                            if (out.length < 400000) out.append(line).append('\n')
                             line = r.readLine()
                         }
                     }
@@ -239,16 +241,19 @@ object Wine {
             reader.start()
             if (!p.waitFor(300, TimeUnit.SECONDS)) {
                 p.destroyForcibly()
-                return@withContext "FAILED: SNOW test timed out after 300 seconds (first start makes the Windows prefix).\n${out.toString().trim()}"
+                return@withContext "FAILED: SNOW test timed out after 300 seconds (first start makes the Windows prefix).\n${out.toString().trim().takeLast(6000)}"
             }
             reader.join(2000)
             val text = out.toString().trim()
             val exit = p.exitValue()
             val pageSize = try { android.system.Os.sysconf(android.system.OsConstants._SC_PAGESIZE) } catch (_: Exception) { 0L }
-            if (exit == 0 && text.contains(SNOW_OK_MARK)) {
-                "OK: SNOW runs a Windows program\npage size: $pageSize\nexit $exit\n$text"
+            if (exit == 0 && (okSeen || text.contains(SNOW_OK_MARK))) {
+                "OK: SNOW runs a Windows program\npage size: $pageSize\nexit $exit\n${text.takeLast(1500)}"
             } else {
-                "FAILED: SNOW test exited with $exit (page size: $pageSize)\n$text"
+                // The Box64 log is long; show the end where the failure is, and say how much was cut.
+                val cut = (text.length - 6000).coerceAtLeast(0)
+                val head = if (cut > 0) "(output: ${text.length} chars, first $cut cut)\n" else ""
+                "FAILED: SNOW test exited with $exit (page size: $pageSize)\n$head${text.takeLast(6000)}"
             }
         } catch (e: Exception) {
             "Could not start SNOW: ${e.message ?: e.javaClass.simpleName}"
