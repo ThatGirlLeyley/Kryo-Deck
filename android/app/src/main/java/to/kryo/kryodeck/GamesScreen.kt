@@ -267,7 +267,7 @@ fun GamesScreen(ctx: Context) {
         Spacer(Modifier.height(16.dp))
         HorizontalDivider()
         Text(
-            "GameNative is not built in. It will come later as an optional plugin you download.",
+            "Kryoto Desktop is the default way to play. GameNative (an Android launcher add-on) is optional and comes later as a download.",
             fontSize = 13.sp,
             color = MUTED,
             modifier = Modifier.padding(top = 10.dp, bottom = 8.dp),

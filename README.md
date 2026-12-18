@@ -64,8 +64,9 @@ What it does now (v0.1, skeleton):
 - **Games:** connects to Kryoto Desktop on the same Wi-Fi. On the PC turn on
   Settings > Devices > Phone > "On this network", make a code, then type the
   address and the 6-digit code in the Games tab. The tab lists the PC library
-  and can Play or Stop each game. GameNative is not built in; it is planned as
-  an optional downloadable plugin.
+  and can Play or Stop each game. Kryoto Desktop is the default. GameNative
+  (maybe an Android recomp launcher) will be an optional add-on download, not
+  required.
 
 Per-game presets are planned. GameNative is not part of Kryodeck
 yet; it comes later as a plugin. Kryodeck never changes GameNative settings or
