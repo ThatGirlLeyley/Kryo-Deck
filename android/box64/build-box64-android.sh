@@ -13,6 +13,8 @@ git clone --depth 1 --branch "$VERSION" https://github.com/ptitSeb/box64.git src
 #  1. threads.c: bionic has no pthread_*inheritsched / pthread_mutexattr_*protocol, so use the same
 #     no-op path upstream uses for Termux, also when ANDROID is set.
 #  2. steam.c: bionic has no glob.h; the Steam folder symlink helper is skipped on Android.
+#  3. signals.c: Android seccomp kills a process with SIGSYS on blocked syscalls. Catch SIGSYS
+#     and return -ENOSYS so guest syscalls Box64 forwards (rseq, close_range, ...) do not crash.
 # The android-28 target is needed for posix_spawn in bionic (Box64.runTest checks API >= 28).
 patch -p1 -d src < "$HERE/android.patch"
 mkdir build && cd build

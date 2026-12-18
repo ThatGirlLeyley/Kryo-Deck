@@ -1,3 +1,44 @@
+diff --git a/src/libtools/signals.c b/src/libtools/signals.c
+index 2745893..94fd9cd 100644
+--- a/src/libtools/signals.c
++++ b/src/libtools/signals.c
+@@ -1754,6 +1754,24 @@ static void atfork_child_dynarec_prot(void)
+     #endif
+ }
+ #endif
++#ifdef ANDROID
++// Android seccomp traps blocked syscalls with SIGSYS (SECCOMP_RET_TRAP).
++// Guest programs (e.g. static glibc) call syscalls Box64 forwards to the kernel;
++// turn a trap into -ENOSYS instead of letting the process die.
++static void my_box64sigsyshandler(int sig, siginfo_t* info, void* ucv)
++{
++    (void)sig;
++    ucontext_t* uc = (ucontext_t*)ucv;
++    int sc = (info && info->si_code == SYS_SECCOMP) ? info->si_syscall : -1;
++    char msg[96];
++    int n = snprintf(msg, sizeof(msg), "Box64: Android blocked syscall %d, returning ENOSYS\n", sc);
++    if(n > 0)
++        (void)!write(2, msg, n);
++    // aarch64: x0 holds the syscall return value.
++    uc->uc_mcontext.regs[0] = (unsigned long)(-ENOSYS);
++}
++#endif
++
+ void init_signal_helper(box64context_t* context)
+ {
+     // setup signal handling
+@@ -1773,6 +1791,11 @@ void init_signal_helper(box64context_t* context)
+     action.sa_flags = SA_SIGINFO | SA_RESTART | SA_NODEFER;
+     action.sa_sigaction = my_box64signalhandler;
+     sigaction(SIGABRT, &action, NULL);
++#ifdef ANDROID
++    action.sa_flags = SA_SIGINFO | SA_RESTART | SA_NODEFER;
++    action.sa_sigaction = my_box64sigsyshandler;
++    sigaction(SIGSYS, &action, NULL);
++#endif
+ 
+     pthread_once(&sigstack_key_once, sigstack_key_alloc);
+ #ifdef USE_SIGNAL_MUTEX
 diff --git a/src/libtools/threads.c b/src/libtools/threads.c
 index 04d3278..eec602c 100644
 --- a/src/libtools/threads.c
