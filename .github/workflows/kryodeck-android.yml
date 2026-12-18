@@ -49,17 +49,17 @@ jobs:
           echo "$KEYSTORE_B64" | base64 -d > kryodeck.keystore
           echo "Signing key written."
 
-      - name: Build signed release APKs (DECKERD stock driver, Garden Turnip driver)
+      - name: Build signed release APKs (DECKERD phone/Mali driver, Garden handheld driver)
         env:
           KRYODECK_VERSION_CODE: ${{ github.run_number }}
           KRYODECK_STORE_PASSWORD: ${{ secrets.KRYODECK_KEYSTORE_PASSWORD }}
-        run: gradle assembleStockRelease assembleTurnipRelease --no-daemon
+        run: gradle assembleDeckerdRelease assembleGardenRelease --no-daemon
 
       - name: Collect the APKs
         run: |
           mkdir -p out
-          cp app/build/outputs/apk/stock/release/app-stock-release.apk out/kryodeck.apk
-          cp app/build/outputs/apk/turnip/release/app-turnip-release.apk out/kryodeck-Garden.apk
+          cp app/build/outputs/apk/deckerd/release/app-deckerd-release.apk out/kryodeck.apk
+          cp app/build/outputs/apk/garden/release/app-garden-release.apk out/kryodeck-Garden.apk
           ls -la out
 
       - uses: actions/upload-artifact@v4
@@ -80,6 +80,6 @@ jobs:
 
           Kryodeck 0.1 beta build ${{ github.run_number }}, built from main.
           Phone build codenames, one per driver set:
-          - kryodeck.apk = DECKERD (Stock GPU driver)
-          - kryodeck-Garden.apk = Garden (Turnip GPU driver)
+          - kryodeck.apk = DECKERD (Phone GPU driver: Mali, on-device)
+          - kryodeck-Garden.apk = Garden (Handheld driver for other handhelds)
           Installed copies offer the update for their own codename in Settings or with the Update button."

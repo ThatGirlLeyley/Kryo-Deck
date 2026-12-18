@@ -32,21 +32,23 @@ android {
         }
     }
 
-    // Phone build codenames, one per driver set. The codename says which GPU
-    // driver that APK is built for: DECKERD = stock driver, Garden = Turnip.
+    // Phone build codenames, one per driver set.
+    // DECKERD = on-device GPU driver for phone hardware (Mali main branch; other
+    //   phone GPU branches, like Apple, can sit under the same codename later).
+    // Garden  = on-device driver for other handhelds that are not phone-based.
     flavorDimensions += "driver"
     productFlavors {
-        create("stock") {
+        create("deckerd") {
             dimension = "driver"
             buildConfigField("String", "DRIVER_CODENAME", "\"DECKERD\"")
-            buildConfigField("String", "DRIVER_LABEL", "\"Stock GPU driver\"")
-            buildConfigField("String", "DRIVER_ID", "\"stock\"")
+            buildConfigField("String", "DRIVER_LABEL", "\"Phone GPU driver (Mali, on-device)\"")
+            buildConfigField("String", "DRIVER_ID", "\"deckerd\"")
         }
-        create("turnip") {
+        create("garden") {
             dimension = "driver"
             buildConfigField("String", "DRIVER_CODENAME", "\"Garden\"")
-            buildConfigField("String", "DRIVER_LABEL", "\"Turnip GPU driver\"")
-            buildConfigField("String", "DRIVER_ID", "\"turnip\"")
+            buildConfigField("String", "DRIVER_LABEL", "\"Handheld driver (other handhelds)\"")
+            buildConfigField("String", "DRIVER_ID", "\"garden\"")
         }
     }
 

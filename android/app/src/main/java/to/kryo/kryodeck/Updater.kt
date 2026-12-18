@@ -65,7 +65,7 @@ object Updater {
             var url: String? = null
             for (i in 0 until assets.length()) {
                 val a = assets.getJSONObject(i)
-                val wanted = if (BuildConfig.DRIVER_ID == "stock") "kryodeck.apk" else "kryodeck-Garden.apk"
+                val wanted = if (BuildConfig.DRIVER_ID == "deckerd") "kryodeck.apk" else "kryodeck-Garden.apk"
                 if (a.optString("name") == wanted) url = a.optString("browser_download_url")
             }
             url?.let { Info(vc, it) }
