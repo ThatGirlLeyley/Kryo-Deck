@@ -53,9 +53,13 @@ What it does now (v0.1, skeleton):
 - **Input hints:** shows tap words or controller button names, based on your
   choice. In "Both" mode it follows what is connected.
 - **Tested status:** a device says "Tested on ..." only after Kryodeck ran on
-  it and worked. Otherwise it says "Not tested yet".
+  it and worked. Otherwise it says "Not tested yet". Google Pixel 8a is tested.
+- **Cleanup:** pick a folder with Android's folder picker. Kryodeck scans it
+  for junk (logs, temp files, cache folders, empty folders), shows the size of
+  each item, deletes only what you tick after a confirm screen, and keeps a
+  short history. It never deletes outside the folder you picked.
 
-Cleanup and per-game presets are planned. GameNative is not part of Kryodeck
+Per-game presets are planned. GameNative is not part of Kryodeck
 yet; it comes later as a plugin. Kryodeck never changes GameNative settings or
 uses root-only features like swap or CPU governor.
 

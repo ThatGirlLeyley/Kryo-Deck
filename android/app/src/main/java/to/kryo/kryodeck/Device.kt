@@ -18,7 +18,7 @@ object Devices {
     val thorMax = DeviceProfile("thor_max", "AYN Thor Max", "Dual screen handheld", null)
     val odin = DeviceProfile("odin", "AYN Odin (Odin 2 / Odin 3)", "Single screen handheld", null)
     val retroid = DeviceProfile("retroid", "Retroid Pocket", "Single screen handheld", null)
-    val pixel8a = DeviceProfile("pixel8a", "Google Pixel 8a", "Normal Android phone, one screen", null)
+    val pixel8a = DeviceProfile("pixel8a", "Google Pixel 8a", "Normal Android phone, one screen", "Google Pixel 8a")
     val phone = DeviceProfile("phone", "Generic ARM phone", "Normal Android phone, one screen", null)
     val other = DeviceProfile("other", "Other / not listed", "Safe defaults", null)
 

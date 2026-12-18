@@ -398,10 +398,7 @@ fun MainScreen(
         ) { page ->
             when (page) {
                 0 -> StatsScreen(ctx)
-                1 -> Placeholder(
-                    "Cleanup",
-                    "Folder picker, junk scan and safe delete come next. Kryodeck cleans only folders you pick. It does not touch game saves.",
-                )
+                1 -> CleanupScreen(ctx)
                 2 -> Placeholder(
                     "Games",
                     "Per-game presets live here. GameNative comes later as a plugin.",
