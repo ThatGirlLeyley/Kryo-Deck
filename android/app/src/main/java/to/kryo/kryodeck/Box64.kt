@@ -46,6 +46,9 @@ object Box64 {
         val exe = File(home, TEST_NAME)
         try {
             ctx.assets.open(TEST_ASSET).use { input -> exe.outputStream().use { input.copyTo(it) } }
+            // Box64 checks that the x86_64 program has the execute bit before it maps it.
+            exe.setReadable(true, false)
+            exe.setExecutable(true, false)
         } catch (e: Exception) {
             return@withContext "Could not copy the test program out of the APK: ${e.message ?: e.javaClass.simpleName}"
         }
@@ -56,6 +59,7 @@ object Box64 {
             pb.environment()["HOME"] = home.absolutePath
             pb.environment()["TMPDIR"] = ctx.cacheDir.absolutePath
             pb.environment()["BOX64_LOG"] = "0"
+            pb.environment()["BOX64_NOBANNER"] = "1"
             val p = pb.start()
             // Read the output on a helper thread so a hang cannot block us.
             val out = StringBuilder()
