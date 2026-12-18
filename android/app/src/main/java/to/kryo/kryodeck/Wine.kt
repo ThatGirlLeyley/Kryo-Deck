@@ -12,10 +12,11 @@ import java.util.zip.ZipInputStream
  * Frost runtime work toward SNOW (milestone 2). SNOW = Software Not On Windows,
  * the Frost name for its Wine layer.
  *
- * Wine is a set of dynamic x86_64 Linux programs: they need the x86_64 glibc
- * (ld-linux-x86-64.so.2 and libc.so.6) and its other shared libraries. Before
- * bundling Wine we check that Box64 can run such a dynamic x86_64 program on
- * the phone with an x86_64 glibc that we ship in the APK assets.
+ * Wine is a set of dynamic x86_64 Linux programs built for glibc. Box64 runs
+ * them on the phone by wrapping the phone's own C library (bionic), which is
+ * how Box64 runs Wine on Android. The glibc test also tries the x86_64 glibc
+ * that we ship in the APK assets; that path needs Box64 to emulate ld-linux
+ * internals, which the current Box64 Android build does not provide.
  *
  * Assets:
  *   hello-dyn.x86_64     - Kryodeck's own tiny dynamic x86_64 test program
@@ -69,7 +70,7 @@ object Wine {
                 // not the phone's own C library (which Box64 wraps by default).
                 // Box64 splits this list on ":"
                 env["BOX64_EMULATED_LIBS"] = "libc.so.6:libm.so.6:libdl.so.2:libpthread.so.0:librt.so.1"
-                env["BOX64_LD_LIBRARY_PATH"] = libDirFile(home).absolutePath
+                env["BOX64_LD_LIBRARY_PATH"] = File(home, "lib").absolutePath
             }
             val p = pb.start()
             val out = StringBuilder()
@@ -98,8 +99,6 @@ object Wine {
         }
     }
 
-    private fun libDirFile(home: File): File = File(home.parentFile, "lib")
-
     /**
      * Runs the dynamic x86_64 test with the shipped glibc, then once more with
      * the phone's C library wrapped (to show both paths).
@@ -117,7 +116,7 @@ object Wine {
             return@withContext "Could not copy the test program or glibc out of the APK: ${e.message ?: e.javaClass.simpleName}"
         }
         val home = rootDir(ctx)
-        // runOnce uses home.parentFile/"lib" for the glibc folder.
+        // runOnce looks for the x86_64 glibc in home/lib (libDir).
         val emulated = runOnce(lib, exe, home, true)
         val wrapped = runOnce(lib, exe, home, false)
         val ok = emulated.contains(OK_MARK)
@@ -132,6 +131,8 @@ object Wine {
     private const val WINE_ASSET = "snow-wine.zip"
     private const val SNOW_TEST_ASSET = "snow-test.exe"
     private const val SNOW_OK_MARK = "KRYODECK SNOW TEST OK"
+    // Bump when snow-wine.zip changes so the phone unpacks the new Wine files.
+    private const val WINE_REV = "2"
 
     /** Where Wine lives: filesDir/kryoto/runtime/wine (same place KryotoPlayer expects). */
     fun wineDir(ctx: Context): File = File(File(ctx.filesDir, "kryoto/runtime"), "wine")
@@ -139,7 +140,11 @@ object Wine {
     /** KryotoPlayer's container prefix for the default container "Kryodeck". */
     fun prefixDir(ctx: Context): File = File(File(ctx.filesDir, "kryoto/containers/Kryodeck"), "prefix")
 
-    fun isWineReady(ctx: Context): Boolean = File(wineDir(ctx), "bin/wine").isFile
+    private fun revFile(ctx: Context): File = File(wineDir(ctx), ".kryodeck-wine-rev")
+
+    fun isWineReady(ctx: Context): Boolean =
+        File(wineDir(ctx), "bin/wine").isFile &&
+            revFile(ctx).let { it.isFile && it.readText().trim() == WINE_REV }
 
     private fun extractWine(ctx: Context) {
         val dir = wineDir(ctx)
@@ -165,12 +170,16 @@ object Wine {
         }
         val unix = File(dir, "lib/wine/x86_64-unix")
         unix.listFiles()?.forEach { if (it.isFile) it.setExecutable(true, false) }
+        revFile(ctx).writeText(WINE_REV)
     }
 
     /**
-     * Runs the tiny Windows console program through SNOW (Wine) with Box64
-     * and the shipped x86_64 glibc. First call extracts Wine (~51 MB) into
-     * filesDir/kryoto/runtime/wine and makes the container prefix.
+     * Runs the tiny Windows console program through SNOW (Wine) with Box64.
+     * Box64 wraps the phone's own C library for Wine (the normal Box64 way);
+     * do not put libc.so.6 in BOX64_EMULATED_LIBS: the x86_64 glibc needs
+     * ld-linux internals that Box64 on Android does not provide. First call
+     * extracts Wine (~51 MB) into filesDir/kryoto/runtime/wine and makes the
+     * container prefix (the first wineboot can be slow under Box64).
      */
     suspend fun runSnowTest(ctx: Context): String = withContext(Dispatchers.IO) {
         if (Build.VERSION.SDK_INT < MIN_API) {
@@ -179,7 +188,6 @@ object Wine {
         val lib = Box64.libFile(ctx)
             ?: return@withContext "libbox64.so is not in the native library folder of this install."
         try {
-            unpack(ctx)
             if (!isWineReady(ctx)) extractWine(ctx)
         } catch (e: Exception) {
             return@withContext "Could not unpack SNOW: ${e.message ?: e.javaClass.simpleName}"
@@ -209,10 +217,8 @@ object Wine {
             env["WINEDLLOVERRIDES"] = "winemenubuilder.exe=d;mscoree,mshtml="
             env["BOX64_LOG"] = "0"
             env["BOX64_NOBANNER"] = "1"
-            env["BOX64_EMULATED_LIBS"] = "libc.so.6:libm.so.6:libdl.so.2:libpthread.so.0:librt.so.1"
-            env["BOX64_LD_LIBRARY_PATH"] = libDir(ctx).absolutePath
-            // Keep Box64's own folder and Wine's program path visible to Wine.
-            env["WINEDLLPATH"] = File(wineDir(ctx), "lib/wine/x86_64-unix").absolutePath
+            // Wine lives in <wine>/lib/wine/{x86_64-unix,x86_64-windows}.
+            env["WINEDLLPATH"] = File(wineDir(ctx), "lib/wine").absolutePath
             val p = pb.start()
             val out = StringBuilder()
             val reader = Thread {
@@ -227,9 +233,9 @@ object Wine {
                 } catch (_: Exception) {}
             }
             reader.start()
-            if (!p.waitFor(180, TimeUnit.SECONDS)) {
+            if (!p.waitFor(300, TimeUnit.SECONDS)) {
                 p.destroyForcibly()
-                return@withContext "FAILED: SNOW test timed out after 180 seconds (first start makes the Windows prefix).\n${out.toString().trim()}"
+                return@withContext "FAILED: SNOW test timed out after 300 seconds (first start makes the Windows prefix).\n${out.toString().trim()}"
             }
             reader.join(2000)
             val text = out.toString().trim()
