@@ -398,7 +398,7 @@ fun MainScreen(
         ) { page ->
             when (page) {
                 0 -> StatsScreen(ctx)
-                1 -> StoreScreen()
+                1 -> StoreScreen(ctx)
                 2 -> GamesScreen(ctx)
                 else -> SettingsScreen(
                     device = device,

@@ -1,6 +1,7 @@
 package to.kryo.kryodeck
 
 import android.annotation.SuppressLint
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.webkit.WebChromeClient
@@ -31,14 +32,33 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 
 private const val STORE_URL = "https://kryo.to"
+private const val STORE_PREFS = "kryodeck"
+private const val KEY_LAST_URL = "store_last_url"
+
+/** The last kryo.to page that was open, or kryo.to itself. */
+private fun savedStoreUrl(ctx: android.content.Context): String {
+    val v = ctx.getSharedPreferences(STORE_PREFS, android.content.Context.MODE_PRIVATE)
+        .getString(KEY_LAST_URL, null)
+    return if (v != null && v.startsWith("https://") && v.contains("kryo.to")) v else STORE_URL
+}
+
+private fun saveStoreUrl(ctx: android.content.Context, url: String) {
+    if (url.startsWith("https://") && url.contains("kryo.to")) {
+        ctx.getSharedPreferences(STORE_PREFS, android.content.Context.MODE_PRIVATE)
+            .edit().putString(KEY_LAST_URL, url).apply()
+    }
+}
 
 /** The kryo.to store, shown inside the app. */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-fun StoreScreen() {
+fun StoreScreen(ctx: Context) {
     var view by remember { mutableStateOf<WebView?>(null) }
     var canGoBack by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
+    // Reopen the page that was on screen last time, not always the home page.
+    val startUrl = remember { savedStoreUrl(ctx) }
+    var currentUrl by remember { mutableStateOf(startUrl) }
 
     BackHandler(enabled = canGoBack) { view?.goBack() }
 
@@ -68,6 +88,10 @@ fun StoreScreen() {
 
                         override fun doUpdateVisitedHistory(v: WebView?, url: String?, isReload: Boolean) {
                             canGoBack = v?.canGoBack() == true
+                            if (url != null) {
+                                currentUrl = url
+                                saveStoreUrl(ctx, url)
+                            }
                         }
 
                         override fun shouldOverrideUrlLoading(v: WebView?, request: WebResourceRequest?): Boolean {
@@ -90,7 +114,7 @@ fun StoreScreen() {
                             }
                         }
                     }
-                    loadUrl(STORE_URL)
+                    loadUrl(startUrl)
                     view = this
                 }
             },
@@ -120,7 +144,8 @@ fun StoreScreen() {
                 )
                 Button(onClick = {
                     failed = false
-                    view?.loadUrl(STORE_URL)
+                    // Try the page that failed (a store page), not always the home page.
+                    view?.loadUrl(currentUrl)
                 }) {
                     Text("Retry")
                 }
