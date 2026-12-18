@@ -213,9 +213,9 @@ object Wine {
             env["HOME"] = home.absolutePath
             env["TMPDIR"] = home.absolutePath
             env["WINEPREFIX"] = prefix.absolutePath
-            env["WINEDEBUG"] = "-all"
+            env["WINEDEBUG"] = "err"
             env["WINEDLLOVERRIDES"] = "winemenubuilder.exe=d;mscoree,mshtml="
-            env["BOX64_LOG"] = "0"
+            env["BOX64_LOG"] = "1"
             env["BOX64_NOBANNER"] = "1"
             // Wine lives in <wine>/lib/wine/{x86_64-unix,x86_64-windows}.
             env["WINEDLLPATH"] = File(wineDir(ctx), "lib/wine").absolutePath
