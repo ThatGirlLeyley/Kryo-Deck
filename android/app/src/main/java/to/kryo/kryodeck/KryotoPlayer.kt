@@ -146,24 +146,24 @@ object KryotoPlayer : GamePlayer {
             }
             starting = true
             if (Build.VERSION.SDK_INT < Wine.MIN_API) {
-                return "Box64 needs Android 9 (API ${Wine.MIN_API}) or newer; this phone is API ${Build.VERSION.SDK_INT}."
+                return@withContext "Box64 needs Android 9 (API ${Wine.MIN_API}) or newer; this phone is API ${Build.VERSION.SDK_INT}."
             }
-            if (game.folder == null || !game.folder.isDirectory) return "This game is not on the phone."
+            if (game.folder == null || !game.folder.isDirectory) return@withContext "This game is not on the phone."
             if (game.kind != GameKind.WINDOWS) {
-                return "Frost runs Windows games in a SNOW (Wine) container. This game type is not supported yet."
+                return@withContext "Frost runs Windows games in a SNOW (Wine) container. This game type is not supported yet."
             }
-            val exe = findExe(game.folder) ?: return "No .exe found in the game folder."
+            val exe = findExe(game.folder) ?: return@withContext "No .exe found in the game folder."
             val missing = missingParts(ctx)
             if (missing.isNotEmpty()) {
-                return "Frost is not ready: missing ${missing.joinToString(", ")}. " +
+                return@withContext "Frost is not ready: missing ${missing.joinToString(", ")}. " +
                     "The runtime goes in ${runtimeDir(ctx).path}."
             }
             val lib = Box64.libFile(ctx) ?: File(runtimeDir(ctx), "box64")
-            if (!lib.isFile) return "Box64 is not in this install."
+            if (!lib.isFile) return@withContext "Box64 is not in this install."
             // Unpacks SNOW and the x86_64 libs on the first start.
-            Wine.prepareSnow(ctx)?.let { return it }
+            Wine.prepareSnow(ctx)?.let { return@withContext it }
             val wine = File(Wine.wineDir(ctx), "bin/wine")
-            if (!wine.isFile) return "SNOW (Wine) is missing: ${wine.path}"
+            if (!wine.isFile) return@withContext "SNOW (Wine) is missing: ${wine.path}"
             val container = ensureContainer(ctx, settings)
             val prefix = File(container, "prefix")
             // Same folders the Test SNOW run makes: the prefix and its ktmp socket folder.
