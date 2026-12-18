@@ -20,8 +20,10 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -41,6 +43,15 @@ import kotlinx.coroutines.launch
 
 private val MUTED = Color(0xFF8C8C8C)
 private val ERROR_RED = Color(0xFFFF6B6B)
+
+/** One row in the Downloads panel. state: running, waiting, done, failed or cancelled. */
+private data class DownloadItem(
+    val id: Int,
+    val title: String,
+    val state: String,
+    val text: String,
+    val frac: Float? = null,
+)
 
 /** Games tab: games on this phone (Games folder) and games on the kryo.to account. */
 @Composable
@@ -71,6 +82,13 @@ fun GamesScreen(ctx: Context) {
     // kryo.to's browser check: the game whose download needs it, and its page
     var webGame by remember { mutableStateOf<AccountGame?>(null) }
     var webPage by remember { mutableStateOf("") }
+    // Downloads panel: newest first, keeps the last 10
+    var downloads by remember { mutableStateOf<List<DownloadItem>>(emptyList()) }
+    var nextDownloadId by remember { mutableStateOf(1) }
+
+    fun updateDownload(id: Int, change: (DownloadItem) -> DownloadItem) {
+        downloads = downloads.map { if (it.id == id) change(it) else it }
+    }
 
     fun loadFolder() {
         scope.launch { games = Games.scan(ctx) }
@@ -101,25 +119,40 @@ fun GamesScreen(ctx: Context) {
         installingSlug = g.slug
         installMsg = null
         installProgress = "Starting..."
+        val id = nextDownloadId++
+        downloads = (listOf(DownloadItem(id, g.title, "running", "Starting...")) +
+            downloads.filter { it.state != "waiting" }).take(10)
         installJob = scope.launch {
+            var needsBrowser = false
             try {
                 val folder = Installer.install(ctx, g.slug, g.title, link) { p ->
-                    installProgress = p.text()
+                    val t = p.text()
+                    installProgress = t
+                    val f = if ((p.stage == "download" || p.stage == "check") && p.total > 0)
+                        (p.done.toFloat() / p.total.toFloat()).coerceIn(0f, 1f) else null
+                    updateDownload(id) { it.copy(text = t, frac = f) }
                 }
                 installMsg = "Installed ${g.title} into Games/$folder."
+                updateDownload(id) { it.copy(state = "done", text = "Installed into Games/$folder.", frac = 1f) }
                 loadFolder()
             } catch (e: Installer.BrowserCheckNeeded) {
                 // Open kryo.to's game page so the check can be passed there.
+                needsBrowser = true
+                updateDownload(id) { it.copy(state = "waiting", text = "Waiting for the browser check on kryo.to...", frac = null) }
                 webPage = e.pageUrl
                 webGame = g
             } catch (e: CancellationException) {
                 installMsg = "Install of ${g.title} was cancelled."
+                updateDownload(id) { it.copy(state = "cancelled", text = "Cancelled.", frac = null) }
             } catch (e: Exception) {
                 installMsg = "Install of ${g.title} failed: ${e.message ?: e.javaClass.simpleName}"
+                updateDownload(id) { it.copy(state = "failed", text = "Failed: ${e.message ?: e.javaClass.simpleName}", frac = null) }
             } finally {
-                installingSlug = null
-                installJob = null
-                installProgress = ""
+                if (!needsBrowser) {
+                    installingSlug = null
+                    installJob = null
+                    installProgress = ""
+                }
             }
         }
     }
@@ -180,6 +213,11 @@ fun GamesScreen(ctx: Context) {
                 webGame = null
                 webPage = ""
                 installMsg = "Install of ${wg.title} was cancelled."
+                downloads = downloads.map {
+                    if (it.state == "waiting" && it.title == wg.title)
+                        it.copy(state = "cancelled", text = "Cancelled.", frac = null)
+                    else it
+                }
             },
         )
     }
@@ -206,6 +244,63 @@ fun GamesScreen(ctx: Context) {
                 },
                 enabled = games != null && !accountLoading,
             ) { Text("Refresh") }
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        // ---------- Downloads ----------
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("Downloads", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+            if (downloads.any { it.state != "running" && it.state != "waiting" }) {
+                TextButton(onClick = {
+                    downloads = downloads.filter { it.state == "running" || it.state == "waiting" }
+                }) { Text("Clear finished") }
+            }
+        }
+        if (downloads.isEmpty()) {
+            Text(
+                "No downloads yet. Tap Install on a kryo.to game to start one.",
+                fontSize = 13.sp,
+                color = MUTED,
+                modifier = Modifier.padding(top = 2.dp, bottom = 4.dp),
+            )
+        } else {
+            Column(
+                Modifier.fillMaxWidth().background(MaterialThemeSurface, RoundedCornerShape(10.dp)).padding(12.dp),
+            ) {
+                downloads.forEachIndexed { i, d ->
+                    if (i > 0) HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                    Text(d.title, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                    if (d.state == "running") {
+                        if (d.frac != null) {
+                            LinearProgressIndicator(
+                                progress = { d.frac },
+                                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                            )
+                        } else {
+                            LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 4.dp))
+                        }
+                    }
+                    Row(
+                        Modifier.padding(top = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (d.state == "running" || d.state == "waiting") {
+                            CircularProgressIndicator(Modifier.width(12.dp).height(12.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(6.dp))
+                        }
+                        Text(
+                            d.text,
+                            fontSize = 13.sp,
+                            color = if (d.state == "failed") ERROR_RED else MUTED,
+                        )
+                    }
+                }
+            }
         }
 
         Spacer(Modifier.height(10.dp))
@@ -329,16 +424,6 @@ fun GamesScreen(ctx: Context) {
                                 fontSize = 13.sp,
                                 color = MUTED,
                             )
-                            if (installingSlug == g.slug) {
-                                Row(
-                                    Modifier.padding(top = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    CircularProgressIndicator(Modifier.width(14.dp).height(14.dp), strokeWidth = 2.dp)
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(installProgress, fontSize = 13.sp, color = MUTED)
-                                }
-                            }
                         }
                         Spacer(Modifier.width(8.dp))
                         if (installingSlug == g.slug) {

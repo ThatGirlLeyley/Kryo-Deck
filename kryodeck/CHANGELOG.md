@@ -2,6 +2,11 @@
 
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
+## Build 78
+- Added a **Downloads** panel at the top of the Games tab. Each game download shows its own row: title, progress bar while downloading or checking, and the result (installed, waiting for the browser check, failed or cancelled).
+- The panel keeps the last 10 downloads. A **Clear finished** button removes finished rows and keeps running ones.
+- The small progress line inside the game row was removed, because the progress now shows in the Downloads panel. The Cancel button on the game row stays.
+
 ## Build 77
 - Added a small built-in ad blocker for the download WebView window. When it is on, page files from a short list of known third-party ad hosts are not loaded, and links that try to go to those ad hosts are blocked.
 - kryo.to (and its subdomains) and Cloudflare's check (`challenges.cloudflare.com`) are never blocked, so the check and the download still work.
