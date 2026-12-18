@@ -2,7 +2,7 @@
 
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
-## Build 68
+## Build 69
 - Test SNOW with Debug log On now also runs a wineserver probe before the normal run. It copies the extracted `wineserver`, then patches it to skip one call at a time in `init_first_thread`: `sched_getaffinity`, `sched_setaffinity`, or `set_thread_base_priority`. It runs the SNOW test with each patched server and prints if that variant still crashes. The clean `wineserver` is restored and used for the normal test run. The probe only runs with Debug log On.
 
 ## Build 67
