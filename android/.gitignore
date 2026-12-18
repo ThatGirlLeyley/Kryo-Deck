@@ -1,1 +1,6 @@
 kryodeck.keystore
+.gradle/
+build/
+app/build/
+.kotlin/
+local.properties

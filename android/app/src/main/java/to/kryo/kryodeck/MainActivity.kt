@@ -48,6 +48,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -64,7 +65,8 @@ class MainActivity : ComponentActivity() {
         setContent { App() }
     }
 
-    // D-pad left/right changes tab (the left stick is handled below).
+    // D-pad left/right changes tab, but only when no button on the page has focus:
+    // then the D-pad moves focus between buttons as normal.
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
             val dir = when (event.keyCode) {
@@ -324,15 +326,16 @@ fun MainScreen(
         }
     }
     val useController = inputMode == InputMode.CONTROLLER || controllerOn
-    DisposableEffect(pager) {
-        MainActivity.onHorizontal = { dir ->
+    var contentFocused by remember { mutableStateOf(false) }
+    LaunchedEffect(contentFocused) {
+        MainActivity.onHorizontal = if (contentFocused) null else { dir ->
             scope.launch {
                 val target = (pager.currentPage + dir).coerceIn(0, tabs.size - 1)
                 if (target != pager.currentPage) pager.animateScrollToPage(target)
             }
         }
-        onDispose { MainActivity.onHorizontal = null }
     }
+    DisposableEffect(Unit) { onDispose { MainActivity.onHorizontal = null } }
 
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -376,7 +379,10 @@ fun MainScreen(
             }
         }
 
-        HorizontalPager(state = pager, modifier = Modifier.weight(1f).fillMaxWidth()) { page ->
+        HorizontalPager(
+            state = pager,
+            modifier = Modifier.weight(1f).fillMaxWidth().onFocusChanged { contentFocused = it.hasFocus },
+        ) { page ->
             when (page) {
                 0 -> StatsScreen(ctx)
                 1 -> Placeholder(
@@ -404,7 +410,7 @@ fun MainScreen(
 
         HorizontalDivider()
         Text(
-            if (useController) "D-pad or left stick left/right changes tab  ·  Press A to select"
+            if (useController) "D-pad up to the tabs, left/right changes tab  ·  Press A to select"
             else "Swipe left or right to change tab  ·  Tap the tabs at the top too",
             Modifier.fillMaxWidth().padding(10.dp),
             fontSize = 13.sp,

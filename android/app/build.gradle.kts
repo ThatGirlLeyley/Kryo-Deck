@@ -22,13 +22,13 @@ android {
     // password comes from KRYODECK_KEYSTORE_PASSWORD or defaults to "kryodeck").
     // Android only installs an update over an app with the same key, so this must
     // stay the same across builds.
-    val storePassword = System.getenv("KRYODECK_STORE_PASSWORD")?.ifBlank { null } ?: "kryodeck"
+    val signingPassword = System.getenv("KRYODECK_STORE_PASSWORD")?.ifBlank { null } ?: "kryodeck"
     signingConfigs {
         create("kryo") {
             storeFile = file("../kryodeck.keystore")
-            storePassword = storePassword
+            storePassword = signingPassword
             keyAlias = "kryodeck"
-            keyPassword = storePassword
+            keyPassword = signingPassword
         }
     }
 
