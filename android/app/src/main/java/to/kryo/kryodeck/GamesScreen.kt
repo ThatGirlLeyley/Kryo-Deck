@@ -68,6 +68,9 @@ fun GamesScreen(ctx: Context) {
     var installProgress by remember { mutableStateOf("") }
     var installMsg by remember { mutableStateOf<String?>(null) }
     var installJob by remember { mutableStateOf<Job?>(null) }
+    // kryo.to's browser check: the game whose download needs it, and its page
+    var webGame by remember { mutableStateOf<AccountGame?>(null) }
+    var webPage by remember { mutableStateOf("") }
 
     fun loadFolder() {
         scope.launch { games = Games.scan(ctx) }
@@ -90,6 +93,33 @@ fun GamesScreen(ctx: Context) {
                     accountName = ""
                     accountGames = null
                 }
+            }
+        }
+    }
+
+    fun startInstall(g: AccountGame, link: String? = null) {
+        installingSlug = g.slug
+        installMsg = null
+        installProgress = "Starting..."
+        installJob = scope.launch {
+            try {
+                val folder = Installer.install(ctx, g.slug, g.title, link) { p ->
+                    installProgress = p.text()
+                }
+                installMsg = "Installed ${g.title} into Games/$folder."
+                loadFolder()
+            } catch (e: Installer.BrowserCheckNeeded) {
+                // Open kryo.to's game page so the check can be passed there.
+                webPage = e.pageUrl
+                webGame = g
+            } catch (e: CancellationException) {
+                installMsg = "Install of ${g.title} was cancelled."
+            } catch (e: Exception) {
+                installMsg = "Install of ${g.title} failed: ${e.message ?: e.javaClass.simpleName}"
+            } finally {
+                installingSlug = null
+                installJob = null
+                installProgress = ""
             }
         }
     }
@@ -132,6 +162,25 @@ fun GamesScreen(ctx: Context) {
             signInError = it.message ?: "Sign-in did not finish."
             signIn = null
         }
+    }
+
+    val wg = webGame
+    if (wg != null) {
+        InstallBrowserDialog(
+            ctx = ctx,
+            slug = wg.slug,
+            title = wg.title,
+            pageUrl = webPage,
+            onLink = { link ->
+                webGame = null
+                webPage = ""
+                startInstall(wg, link)
+            },
+            onClose = {
+                webGame = null
+                webPage = ""
+            },
+        )
     }
 
     Column(
@@ -298,29 +347,8 @@ fun GamesScreen(ctx: Context) {
                             }) { Text("Cancel") }
                         } else {
                             OutlinedButton(
-                                enabled = installingSlug == null,
-                                onClick = {
-                                    installingSlug = g.slug
-                                    installMsg = null
-                                    installProgress = "Starting..."
-                                    installJob = scope.launch {
-                                        try {
-                                            val folder = Installer.install(ctx, g.slug, g.title) { p ->
-                                                installProgress = p.text()
-                                            }
-                                            installMsg = "Installed ${g.title} into Games/$folder."
-                                            loadFolder()
-                                        } catch (e: CancellationException) {
-                                            installMsg = "Install of ${g.title} was cancelled."
-                                        } catch (e: Exception) {
-                                            installMsg = "Install of ${g.title} failed: ${e.message ?: e.javaClass.simpleName}"
-                                        } finally {
-                                            installingSlug = null
-                                            installJob = null
-                                            installProgress = ""
-                                        }
-                                    }
-                                },
+                                enabled = installingSlug == null && webGame == null,
+                                onClick = { startInstall(g) },
                             ) { Text("Install") }
                         }
                     }

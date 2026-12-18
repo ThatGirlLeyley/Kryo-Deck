@@ -37,6 +37,15 @@ import java.util.zip.ZipInputStream
  *      swap fails, so a broken install never touches the working game.
  */
 object Installer {
+    /**
+     * kryo.to wants a browser check (Cloudflare Turnstile) before it makes
+     * the download link for [slug]. The Games tab opens kryo.to's game page
+     * in a WebView, where the person can pass the check, and hands the link
+     * it starts back to install().
+     */
+    class BrowserCheckNeeded(val slug: String, val pageUrl: String) :
+        Exception("kryo.to wants a browser check before this download.")
+
     data class Progress(val stage: String, val done: Long, val total: Long) {
         fun text(): String = when {
             stage == "download" && total > 0 -> "Downloading ${formatBytes(done)} / ${formatBytes(total)}"
@@ -180,7 +189,7 @@ object Installer {
     }
 
     /** POST /api/download/v/<id>: asks kryo.to for a signed link, solving a proof of work when asked. */
-    private fun mint(ctx: Context, releaseId: String): String {
+    private fun mint(ctx: Context, slug: String, releaseId: String): String {
         val install = installId(ctx)
         val headers = authHeaders(ctx)
         headers["x-kryo-install"] = install
@@ -207,8 +216,18 @@ object Installer {
             json = parseJson(ans.text)
         }
         if (ans.code !in 200..299) {
+            val err = jsonString(json, "error")
+            val attested = jsonString(json, "attested")
+            // Cloudflare's check is the one only a browser window can pass.
+            // A check that says no_session is a sign-in problem instead.
+            val browserCheck = ans.code == 403 && attested != "no_session" &&
+                (err == "challenge_failed" || err == "challenge_required" || err == "cf_challenge" || (err.isEmpty() && json == null))
+            if (browserCheck) {
+                val page = "$BASE/game/" + URLEncoder.encode(slug, "UTF-8").replace("+", "%20")
+                throw BrowserCheckNeeded(slug, page)
+            }
             throw Exception(
-                mintError(ans.code, jsonString(json, "error"), jsonString(json, "message"), jsonString(json, "attested"))
+                mintError(ans.code, err, jsonString(json, "message"), attested)
             )
         }
         val link = jsonString(json, "url")
@@ -442,12 +461,15 @@ object Installer {
 
     /**
      * Downloads and unpacks one game into Games/<name>/.
+     * [link] is a signed dl.kryo.to link from the WebView browser check;
+     * null means ask kryo.to for the link here.
      * Returns the folder name, or throws with a short message.
      */
     suspend fun install(
         ctx: Context,
         slug: String,
         title: String,
+        link: String? = null,
         onProgress: (Progress) -> Unit,
     ): String = withContext(Dispatchers.IO) {
         cancelled = false
@@ -465,17 +487,24 @@ object Installer {
             val list = listing(ctx, slug)
             val release = pickRelease(list)
                 ?: throw Exception("This game has no download on kryo.to right now.")
-            val own = ownDownloadLink(release)
-                ?: throw Exception("This game is only on other hosting sites. Download it in Kryoto Desktop.")
-            val rid = release.optString("id").trim()
-            if (rid.isEmpty() || !rid.all { it.isDigit() }) {
-                throw Exception("kryo.to sent a release without an ID.")
+            val url: String = link ?: run {
+                val own = ownDownloadLink(release)
+                    ?: throw Exception("This game is only on other hosting sites. Download it in Kryoto Desktop.")
+                val rid = release.optString("id").trim()
+                if (rid.isEmpty() || !rid.all { it.isDigit() }) {
+                    throw Exception("kryo.to sent a release without an ID.")
+                }
+                report(Progress("Getting the download link...", 0, 0))
+                val made = mint(ctx, slug, rid)
+                val u = try { URL(made) } catch (e: Exception) { null }
+                if (u == null || u.protocol != "https" || (u.host != "kryo.to" && !u.host.endsWith(".kryo.to"))) {
+                    throw Exception("The browser gave a link that is not from Kryoto.")
+                }
+                made
             }
-            report(Progress("Getting the download link...", 0, 0))
-            val link = mint(ctx, rid)
-            val name = nameFromLink(link) ?: "$folderName.zip"
+            val name = nameFromLink(url) ?: "$folderName.zip"
             if (partArchive.exists()) partArchive.delete()
-            download(link, partArchive, report)
+            download(url, partArchive, report)
             report(Progress("Checking the download...", 0, 0))
             verifyArchive(partArchive, expectedFile(release, name), report)
             val kind = firstMagic(partArchive)

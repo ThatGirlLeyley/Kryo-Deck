@@ -1,0 +1,144 @@
+package to.kryo.kryodeck
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.webkit.CookieManager
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import java.net.URL
+
+/**
+ * The browser check for an install. kryo.to sometimes wants Cloudflare's
+ * Turnstile check before it makes a download link. Only a browser page can
+ * pass it, so this opens kryo.to's game page in a WebView with the account
+ * cookie. When the page starts the download, the WebView gives us the signed
+ * link from dl.kryo.to (`/d/...`), and install() downloads and unpacks it.
+ */
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+fun InstallBrowserDialog(
+    ctx: Context,
+    slug: String,
+    title: String,
+    pageUrl: String,
+    onLink: (String) -> Unit,
+    onClose: () -> Unit,
+) {
+    val token = remember { KryotoAccount.token(ctx) }
+    var status by remember { mutableStateOf("Loading kryo.to...") }
+
+    fun isFileLink(url: String): Boolean {
+        return try {
+            val u = URL(url)
+            u.protocol == "https" && (u.host == "kryo.to" || u.host.endsWith(".kryo.to")) && u.path.startsWith("/d/")
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    val web = remember {
+        WebView(ctx).apply {
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            CookieManager.getInstance().apply {
+                setAcceptCookie(true)
+                setCookie("https://kryo.to", "kryo_session=$token; Path=/; Secure")
+                flush()
+            }
+            webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                    val u = request?.url?.toString() ?: return false
+                    if (isFileLink(u)) {
+                        onLink(u)
+                        return true
+                    }
+                    return false
+                }
+
+                @Deprecated("Deprecated in Java")
+                override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
+                    if (url != null && isFileLink(url)) {
+                        onLink(url)
+                        return true
+                    }
+                    return false
+                }
+
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    status = "Tap Download on the kryo.to page. Kryodeck then downloads and installs the game."
+                }
+            }
+            setDownloadListener { url, _, _, _, _ ->
+                if (isFileLink(url)) onLink(url)
+            }
+            loadUrl(pageUrl)
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            try {
+                web.stopLoading()
+                web.destroy()
+            } catch (_: Exception) {}
+        }
+    }
+
+    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(Modifier.fillMaxSize()) {
+            Column(Modifier.fillMaxSize().padding(12.dp)) {
+                Text("Download $title", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                Text(
+                    "kryo.to wants a browser check for this download. Tap Download on the page below. " +
+                        "When the file starts, Kryodeck downloads it, checks it and installs it.",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+                Text(
+                    status,
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(top = 2.dp, bottom = 4.dp),
+                )
+                AndroidView(factory = { web }, modifier = Modifier.weight(1f).fillMaxWidth())
+                Spacer(Modifier.height(6.dp))
+                Row(Modifier.fillMaxWidth()) {
+                    OutlinedButton(onClick = onClose) { Text("Close") }
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        "Game: $slug",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 10.dp),
+                    )
+                }
+            }
+        }
+    }
+}

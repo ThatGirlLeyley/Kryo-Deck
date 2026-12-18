@@ -2,6 +2,10 @@
 
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
+## Build 75
+- Fixed the install error "kryo.to asked for a browser check this app cannot pass". When kryo.to wants Cloudflare's Turnstile check before it makes a download link, Install now opens kryo.to's game page in a WebView with your account cookie. Tap Download on the page; Kryodeck takes the link the page starts, then downloads, checks and unpacks the game as before.
+- A failed browser check no longer stops the install with an error. A check that means the sign-in expired still says to sign in again.
+
 ## Build 74
 - Install now checks the downloaded file against kryo.to's download list before unpacking. It compares the byte size and, when kryo.to lists one, the SHA-256 checksum. A file that does not match is deleted and not unpacked. If the list gives no size and no SHA-256 for the file, Install refuses it and says so.
 - Install no longer deletes an existing game folder first. It unpacks the new copy into a hidden folder, then swaps it in. The old folder is put back if the swap fails. A cancelled or broken install leaves the old game as it was.
