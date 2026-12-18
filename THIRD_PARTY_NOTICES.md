@@ -26,15 +26,16 @@ carry it.
 
 # Box64
 
-The Kryodeck Android app carries Box64 v0.4.5-2 by Sebastien Chevalier (ptitSeb)
+The Kryodeck Android app carries Box64 (upstream commit 14bc474, 18 Dec 2026) by Sebastien Chevalier (ptitSeb)
 and contributors, licensed under the MIT License. It runs x86_64 programs on
 ARM64. It is built from the upstream source with small Android/bionic
 patches (see `android/box64/`), including the glibc-only libc functions that
 bionic lacks (__errno_location, __assert_fail, __ctype_*_loc, __res_init and
-friends) for glibc-built Wine libraries. v0.4.5-2 brings the improved
-16 KB page size handling (Wine on phones with a 16 KB page kernel).
+friends) for glibc-built Wine libraries. It is based on v0.4.5-2 (16 KB page
+size handling for Wine on phones with a 16 KB page kernel) plus the upstream
+ARM64 code-cache fixes up to 18 Dec 2026.
 
-- Source: https://github.com/ptitSeb/box64 (tag `v0.4.5-2`)
+- Source: https://github.com/ptitSeb/box64 (commit `14bc474`)
 - License: `android/third_party/box64/LICENSE` (MIT)
 - Build script and patch: `android/box64/build-box64-android.sh`, `android/box64/android.patch`
 - In the APK: `lib/arm64-v8a/libbox64.so` (executed from the extracted native library folder)

@@ -1,14 +1,17 @@
 #!/bin/sh
-# Builds Box64 v0.4.5-2 for Android arm64 and installs it as app/src/main/jniLibs/arm64-v8a/libbox64.so.
+# Builds Box64 (upstream main, commit 14bc474, 18 Dec 2026; after v0.4.5-2) for Android arm64 and installs it as app/src/main/jniLibs/arm64-v8a/libbox64.so.
 # Needs: git, cmake 3.20+, an Android NDK (r27 tested), and network access.
 # Usage: NDK=/path/to/android-ndk ./build-box64-android.sh
 set -e
 NDK="${NDK:?Set NDK to your Android NDK folder (r27c tested)}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 WORK="${WORK:-/tmp/box64-android-build}"
-VERSION=v0.4.5-2
+REF=14bc474
 rm -rf "$WORK" && mkdir -p "$WORK" && cd "$WORK"
-git clone --depth 1 --branch "$VERSION" https://github.com/ptitSeb/box64.git src
+git init -q src
+git -C src remote add origin https://github.com/ptitSeb/box64.git
+git -C src fetch -q --depth 1 origin "$REF"
+git -C src checkout -q FETCH_HEAD
 # Small Android/bionic patches (see box64/android.patch):
 #  1. threads.c: bionic has no pthread_*inheritsched / pthread_mutexattr_*protocol, so use the same
 #     no-op path upstream uses for Termux, also when ANDROID is set.
@@ -20,8 +23,9 @@ git clone --depth 1 --branch "$VERSION" https://github.com/ptitSeb/box64.git src
 #  5. wrappedlibc: bionic lacks glibc's __errno_location, __assert_fail, __ctype_*_loc,
 #     __h_errno_location, __res_init and __res_state. Add my_ versions (ctype tables built
 #     with bionic's ctype functions) so glibc-built Wine libraries load on Android.
-#  v0.4.5-2 also brings upstream's improved 16 KB page size handling, needed for Wine
-#  on phones whose kernel uses 16 KB pages (Pixel 8a).
+#  v0.4.5-2 brought upstream's improved 16 KB page size handling, needed for Wine
+#  on phones whose kernel uses 16 KB pages (Pixel 8a). The pinned commit is after
+#  v0.4.5-2 and adds the ARM64 code-cache fixes made up to 18 Dec 2026.
 # The android-28 target is needed for posix_spawn in bionic (Box64.runTest checks API >= 28).
 patch -p1 -d src < "$HERE/android.patch"
 mkdir build && cd build

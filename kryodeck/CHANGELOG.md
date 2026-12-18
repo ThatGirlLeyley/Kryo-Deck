@@ -2,6 +2,11 @@
 
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
+## Build 67
+- Box64 updated from v0.4.5-2 to upstream main commit 14bc474 (18 Dec 2026). It brings the ARM64 code-cache fixes made since v0.4.5-2, including REP STOS, flag recovery on signals, and x87/SSE fixes.
+- Test SNOW with Debug log On runs with Box64's normal code cache again, and turns on Box64 crash details (BOX64_SHOWBT, BOX64_SHOWSEGV) so a crash prints where it happened.
+- From build 66: Settings now has "Join Discord" and "Support on Ko-fi" buttons.
+
 ## Build 66
 - Test SNOW with Debug log On now runs Box64 in interpreter mode (slower). This tests if a Box64 code-cache bug crashes `wineserver`.
 

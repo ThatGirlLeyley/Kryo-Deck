@@ -260,10 +260,10 @@ object Wine {
             env["WINEDLLOVERRIDES"] = "winemenubuilder.exe=d;mscoree,mshtml="
             env["BOX64_LOG"] = if (debug) "1" else "0"
             env["BOX64_NOBANNER"] = "1"
-            // Experiment: interpreter mode, to test if a Box64 dynarec bug crashes wineserver.
+            // Debug log: ask Box64 to print details if a native signal (for example SIGSEGV) happens.
             if (debug) {
-                env["BOX64_DYNAREC"] = "0"
                 env["BOX64_SHOWBT"] = "1"
+                env["BOX64_SHOWSEGV"] = "1"
             }
             // Wine lives in <wine>/lib/wine/{x86_64-unix,x86_64-windows}.
             env["WINEDLLPATH"] = File(wineDir(ctx), "lib/wine").absolutePath
