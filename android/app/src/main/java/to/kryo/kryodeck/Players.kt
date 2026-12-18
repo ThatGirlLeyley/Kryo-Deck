@@ -54,34 +54,6 @@ interface GamePlayer {
 }
 
 /**
- * The built-in player. It will work like Winlator, not like GameNative: a
- * container (Wine prefix) on the phone, launched directly on the device with
- * Wine for Windows games, Box64 for x86 code and a selectable graphics driver
- * (phone driver or Turnip), plus DXVK for Direct3D. It is not built yet.
- */
-object KryotoPlayer : GamePlayer {
-    override val id = "kryoto"
-    override val name = "Kryoto player"
-
-    override fun available(ctx: Context): Boolean = false
-
-    override fun canPlay(game: PlayableGame): Boolean =
-        game.folder != null && (game.kind == GameKind.WINDOWS || game.kind == GameKind.LINUX_ARM)
-
-    override suspend fun play(ctx: Context, game: PlayableGame, settings: PlaySettings): String? {
-        if (!canPlay(game)) return "The Kryoto player cannot run this game type yet."
-        return "The Kryoto player is not built yet. It will run this game in a Wine container on the phone (Winlator style)."
-    }
-
-    override suspend fun stop(ctx: Context, game: PlayableGame): String? {
-        return "The Kryoto player is not built yet, so nothing is running."
-    }
-
-    override fun unavailableReason(ctx: Context): String =
-        "not built yet (Winlator-style Wine container on the phone)"
-}
-
-/**
  * The optional GameNative add-on. It is a separate download, not required:
  * the Games tab only uses it when it is installed and can play the game.
  */

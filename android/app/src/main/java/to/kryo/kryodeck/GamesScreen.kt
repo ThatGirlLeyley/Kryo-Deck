@@ -351,9 +351,7 @@ fun GamesScreen(ctx: Context) {
                     // Ask the picked player through the small interface: canPlay, play, stop.
                     val player = Players.pick(ctx, playable)
                     if (player != null) {
-                        val settings = PlaySettings(
-                            graphicsDriver = if (g.turnip) "Turnip" else "Phone driver",
-                        )
+                        val settings = KryotoPlayer.loadSettings(ctx, turnip = g.turnip)
                         Row(
                             Modifier.fillMaxWidth().padding(top = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,

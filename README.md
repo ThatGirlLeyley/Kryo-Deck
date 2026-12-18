@@ -67,11 +67,15 @@ What it does now (v0.1, skeleton):
 - **Store:** opens kryo.to in a web view inside the app. Web pages stay in
   the app; other links (mailto:, intent:) go to the system.
 - **Player interface:** the Games tab calls only `canPlay`, `play` and `stop`
-  on a `GamePlayer` (`Players.kt`). The built-in **Kryoto player** is
-  Winlator-style: a Wine container on the phone with Box64, DXVK and a phone
-  driver or Turnip, with `PlaySettings` for those choices. The optional
-  **GameNative add-on** implements the same interface. Neither player runs
-  games yet; Play shows a short message saying so.
+  on a `GamePlayer` (`Players.kt`). The built-in **Kryoto player**
+  (`KryotoPlayer.kt`) is Winlator-style: it makes a Wine container (prefix)
+  under `kryoto/containers/Kryodeck`, saves the choices (driver, DXVK or
+  WineD3D, Box64 preset, screen size; Settings > Kryoto player), finds the
+  game's `.exe`, and starts it through `kryoto/runtime/launch.sh` with Wine,
+  Box64, DXVK and the chosen driver. The runtime parts (Wine, Box64, DXVK,
+  drivers, launcher script) are not in the app yet, so Play says what is
+  missing. Stop ends the started process. The optional **GameNative add-on**
+  implements the same interface and is not installed yet.
 - **Cleanup (code kept, tab hidden for now):** pick a folder with Android's
   folder picker, scan for junk, delete ticked items after a confirm screen,
   and keep a short history. The Cleanup tab was replaced by the Store tab;
