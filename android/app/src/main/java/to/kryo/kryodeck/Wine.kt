@@ -66,7 +66,8 @@ object Wine {
             if (emulated) {
                 // Use the x86_64 libc from our lib folder (emulated by Box64),
                 // not the phone's own C library (which Box64 wraps by default).
-                env["BOX64_EMULATED_LIBS"] = "libc.so.6 libm.so.6 libdl.so.2 libpthread.so.0 librt.so.1"
+                // Box64 splits this list on ":"
+                env["BOX64_EMULATED_LIBS"] = "libc.so.6:libm.so.6:libdl.so.2:libpthread.so.0:librt.so.1"
                 env["BOX64_LD_LIBRARY_PATH"] = libDirFile(home).absolutePath
             }
             val p = pb.start()

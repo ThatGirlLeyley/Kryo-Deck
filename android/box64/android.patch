@@ -1,3 +1,23 @@
+diff --git a/src/emu/entrypoint.c b/src/emu/entrypoint.c
+index 2c7aea2..f768b64 100644
+--- a/src/emu/entrypoint.c
++++ b/src/emu/entrypoint.c
+@@ -29,7 +29,8 @@ void EXPORT my___libc_init(x64emu_t* emu, void* raw_args , void (*onexit)(void)
+     SetRBP(emu, Pop64(emu));    // restore RBP
+     emu->quit = 1; // finished!
+ }
+-#else
++#endif // ANDROID: also provide the glibc entry for glibc-linked x86_64 programs
++
+ EXPORT int32_t my___libc_start_main(x64emu_t* emu, int (*main) (int, char * *, char * *), int argc, char * * ubp_av, void (*init) (void), void (*fini) (void), void (*rtld_fini) (void), void (* stack_end))
+ {
+     (void)argc; (void)ubp_av; (void)fini; (void)rtld_fini; (void)stack_end;
+@@ -144,4 +145,4 @@ int32_t EXPORT my32___libc_start_main(x64emu_t* emu, int *(main) (int, char * *,
+ }
+ #endif
+ #endif
+-#endif
++
 diff --git a/src/libtools/signals.c b/src/libtools/signals.c
 index 2745893..94fd9cd 100644
 --- a/src/libtools/signals.c
