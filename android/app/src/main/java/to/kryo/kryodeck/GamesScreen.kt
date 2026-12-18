@@ -393,9 +393,9 @@ fun GamesScreen(ctx: Context) {
         Spacer(Modifier.height(16.dp))
         HorizontalDivider()
         Text(
-            "Kryoto player is the built-in player and works like Winlator: a Wine container on the phone " +
+            "Frost (the built-in player) works like Winlator: a Wine container on the phone " +
                 "with Box64, DXVK and a phone driver or Turnip. GameNative is an optional add-on, not required. " +
-                "Neither player is built yet.",
+                "Frost is not built yet.",
             fontSize = 13.sp,
             color = MUTED,
             modifier = Modifier.padding(top = 10.dp, bottom = 8.dp),

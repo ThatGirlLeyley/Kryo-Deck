@@ -67,18 +67,18 @@ What it does now (v0.1, skeleton):
 - **Store:** opens kryo.to in a web view inside the app. Web pages stay in
   the app; other links (mailto:, intent:) go to the system.
 - **Player interface:** the Games tab calls only `canPlay`, `play` and `stop`
-  on a `GamePlayer` (`Players.kt`). The built-in **Kryoto player**
-  (`KryotoPlayer.kt`) is Winlator-style: it makes a Wine container (prefix)
+  on a `GamePlayer` (`Players.kt`). The built-in player is **Frost**
+  (object `KryotoPlayer`, `KryotoPlayer.kt`), Winlator-style: it makes a Wine container (prefix)
   under `kryoto/containers/Kryodeck`, saves the choices (driver, DXVK or
-  WineD3D, Box64 preset, screen size; Settings > Kryoto player), finds the
+  WineD3D, Box64 preset, screen size; Settings > Frost), finds the
   game's `.exe`, and starts it through `kryoto/runtime/launch.sh` with Wine,
   Box64, DXVK and the chosen driver. The runtime parts (Wine, Box64, DXVK,
   drivers, launcher script) are not in the app yet, so Play says what is
   missing. Stop ends the started process. The optional **GameNative add-on**
   implements the same interface and is not installed yet. **Box64** (MIT,
   v0.4.4) is now bundled in the APK as `lib/arm64-v8a/libbox64.so` (built
-  from source with `android/box64/build-box64-android.sh`); Settings > Kryoto
-  player has a "Test Box64" button that runs a tiny x86_64 test program from
+  from source with `android/box64/build-box64-android.sh`); Settings > Frost
+  has a "Test Box64" button that runs a tiny x86_64 test program from
   the APK. Needs Android 9 or newer. Wine, DXVK and drivers are still to do.
 - **Cleanup (code kept, tab hidden for now):** pick a folder with Android's
   folder picker, scan for junk, delete ticked items after a confirm screen,
@@ -89,7 +89,7 @@ What it does now (v0.1, skeleton):
   at `Android/data/to.kryo.kryodeck/files/Games`; each folder inside it is one
   game. The tab shows each game's title, size and what can play it (Windows
   game: GameNative add-on; Android app: Android installer; Linux ARM game:
-  Kryoto player, not built yet), plus a per-game "Use Turnip driver" tick saved
+  Frost, not built yet), plus a per-game "Use Turnip driver" tick saved
   for later. The PC pairing code (`Kryoto.kt`) is still in the repo but the
   tab no longer shows it. The tab also signs in to kryo.to (device code at
   kryo.to/link) and lists the games saved on the account with title, status,

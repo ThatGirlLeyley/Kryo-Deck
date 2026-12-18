@@ -5,7 +5,8 @@ import android.os.Build
 import java.io.File
 
 /**
- * The built-in Kryoto player: a Winlator-style Wine container on the phone.
+ * Frost, the built-in player (object name KryotoPlayer): a Winlator-style
+ * Wine container on the phone.
  *
  * Layout under the app's private files:
  *   kryoto/runtime/       the parts that make it run (not shipped yet)
@@ -24,7 +25,7 @@ import java.io.File
  */
 object KryotoPlayer : GamePlayer {
     override val id = "kryoto"
-    override val name = "Kryoto player"
+    override val name = "Frost"
 
     const val CONTAINER_NAME = "Kryodeck"
 
@@ -143,16 +144,16 @@ object KryotoPlayer : GamePlayer {
     override suspend fun play(ctx: Context, game: PlayableGame, settings: PlaySettings): String? {
         return try {
             if (running?.isAlive == true) {
-                return "A game is already running in the Kryoto player (${runningGame ?: "game"}). Stop it first."
+                return "A game is already running in Frost (${runningGame ?: "game"}). Stop it first."
             }
             if (game.folder == null || !game.folder.isDirectory) return "This game is not on the phone."
             if (game.kind != GameKind.WINDOWS) {
-                return "The Kryoto player runs Windows games in a Wine container. This game type is not supported yet."
+                return "Frost runs Windows games in a Wine container. This game type is not supported yet."
             }
             val exe = findExe(game.folder) ?: return "No .exe found in the game folder."
             val missing = missingParts(ctx)
             if (missing.isNotEmpty()) {
-                return "Kryoto player is not ready: missing ${missing.joinToString(", ")}. " +
+                return "Frost is not ready: missing ${missing.joinToString(", ")}. " +
                     "The runtime goes in ${runtimeDir(ctx).path}."
             }
             val container = ensureContainer(ctx, settings)
@@ -200,12 +201,12 @@ object KryotoPlayer : GamePlayer {
             }.start()
             null
         } catch (e: Exception) {
-            "Could not start the Kryoto player: ${e.message ?: e.javaClass.simpleName}"
+            "Could not start Frost: ${e.message ?: e.javaClass.simpleName}"
         }
     }
 
     override suspend fun stop(ctx: Context, game: PlayableGame): String? {
-        val p = running ?: return "Nothing is running in the Kryoto player."
+        val p = running ?: return "Nothing is running in Frost."
         return try {
             p.destroy()
             if (Build.VERSION.SDK_INT >= 26) {

@@ -520,12 +520,12 @@ fun SettingsScreen(
         Spacer(Modifier.height(20.dp))
         HorizontalDivider()
         Spacer(Modifier.height(12.dp))
-        Text("Kryoto player", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        Text("Frost", fontSize = 20.sp, fontWeight = FontWeight.Bold)
         val ps = remember { KryotoPlayer.loadSettings(ctx) }
         var driver by remember { mutableStateOf(ps.graphicsDriver) }
         var dxvk by remember { mutableStateOf(ps.dxvk) }
         var box64 by remember { mutableStateOf(ps.box64) }
-        Text("Built-in player. Winlator-style Wine container on the phone with Box64, DXVK and a selectable graphics driver.")
+        Text("Frost is the built-in player. Winlator-style Wine container on the phone with Box64, DXVK and a selectable graphics driver.")
         Text("Container: ${KryotoPlayer.containerDir(ctx).path}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text(
             "Runtime: " + KryotoPlayer.missingParts(ctx).let { if (it.isEmpty()) "ready" else "missing ${it.joinToString(", ")}" },

@@ -12,7 +12,7 @@ enum class GameKind(val label: String, val canPlay: String) {
     /** An Android .apk sitting in the folder. */
     ANDROID("Android app", "Android installer"),
     /** A Linux ARM64 binary, .sh script or .AppImage. */
-    LINUX_ARM("Linux ARM game", "Kryoto player (not built yet)"),
+    LINUX_ARM("Linux ARM game", "Frost (not built yet)"),
     /** Files we do not know how to run yet. */
     UNKNOWN("Unknown", "Nothing yet"),
 }
