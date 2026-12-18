@@ -314,6 +314,7 @@ object Wine {
             return "--- wineserver probe: could not keep a clean copy: ${e.message ?: e.javaClass.simpleName} ---"
         }
         val env = snowEnv(ctx, debug = true)
+        val wine = File(wineDir(ctx), "bin/wine")
         val lines = ArrayList<String>()
         lines.add("--- wineserver probe: skip one call at a time ---")
         try {
@@ -334,7 +335,7 @@ object Wine {
                     bytes[offset + 3] = 0x90.toByte()
                     bytes[offset + 4] = 0x90.toByte()
                     server.writeBytes(bytes)
-                    val r = runSnowOnce(lib, exe, prefix, home, env, 180, 30000, stopOnSignal = true)
+                    val r = runSnowOnce(lib, wine, exe, prefix, home, env, 180, 30000, stopOnSignal = true)
                     val firstCrash = r.text.lines().firstOrNull { it.contains("Signal 11") }?.trim()?.take(160)
                     val lastWine = r.text.lines().map { it.trim() }
                         .lastOrNull { it.isNotEmpty() && !it.startsWith("[BOX64]") && !it.startsWith("[") && !it.startsWith("EmulatedBT") && !it.startsWith("RAX=") && !it.startsWith("RBP=") && !it.startsWith("R10=") && !it.startsWith("R15=") && !it.startsWith("b CS=") && !it.startsWith("ES=") && !it.startsWith("b ") }
