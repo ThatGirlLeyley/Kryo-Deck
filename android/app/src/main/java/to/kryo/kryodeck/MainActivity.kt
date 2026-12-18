@@ -602,6 +602,11 @@ fun SettingsScreen(
                 }
             },
         ) { Text(if (snowTesting) "Running SNOW test (first run unpacks Wine)..." else "Test SNOW (run a tiny Windows program)") }
+        var snowDebug by remember { mutableStateOf(Wine.isDebug(ctx)) }
+        TextButton(onClick = {
+            snowDebug = !snowDebug
+            Wine.setDebug(ctx, snowDebug)
+        }) { Text("Debug log: " + if (snowDebug) "On" else "Off", fontSize = 12.sp) }
         if (snowTest != null) {
             SelectionContainer {
             Text(

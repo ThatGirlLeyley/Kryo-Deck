@@ -181,6 +181,26 @@ object Wine {
      * extracts Wine (~51 MB) into filesDir/kryoto/runtime/wine and makes the
      * container prefix (the first wineboot can be slow under Box64).
      */
+    // ---- Debug switch for Test SNOW (off by default: quiet Wine and Box64, short output) ----
+
+    private const val DEBUG_PREFS = "kryodeck"
+    private const val DEBUG_KEY = "snowDebug"
+
+    fun isDebug(ctx: Context): Boolean =
+        ctx.getSharedPreferences(DEBUG_PREFS, Context.MODE_PRIVATE).getBoolean(DEBUG_KEY, false)
+
+    fun setDebug(ctx: Context, on: Boolean) {
+        ctx.getSharedPreferences(DEBUG_PREFS, Context.MODE_PRIVATE).edit().putBoolean(DEBUG_KEY, on).apply()
+    }
+
+    /** Lines of test output to show: with debug, the tail of everything; without, only real error lines. */
+    private fun snowShowLines(text: String, debug: Boolean): String {
+        if (debug) return text.takeLast(6000)
+        val lines = text.lines().map { it.trim() }.filter { it.isNotEmpty() }
+            .filter { !it.startsWith("[BOX64]") && !it.startsWith("sh: lscpu") }
+        return if (lines.isEmpty()) "(no output from Wine)" else lines.takeLast(15).joinToString("\n")
+    }
+
     /** Kills wine/wineserver processes left from an earlier test run (same app only). */
     private fun killStaleWine() {
         val myPid = android.os.Process.myPid()
@@ -230,9 +250,10 @@ object Wine {
             env["HOME"] = home.absolutePath
             env["TMPDIR"] = home.absolutePath
             env["WINEPREFIX"] = prefix.absolutePath
-            env["WINEDEBUG"] = "err+fixme+server+process+module"
+            val debug = isDebug(ctx)
+            env["WINEDEBUG"] = if (debug) "err+fixme+server+process+module" else "-all"
             env["WINEDLLOVERRIDES"] = "winemenubuilder.exe=d;mscoree,mshtml="
-            env["BOX64_LOG"] = "0"
+            env["BOX64_LOG"] = if (debug) "1" else "0"
             env["BOX64_NOBANNER"] = "1"
             // Wine lives in <wine>/lib/wine/{x86_64-unix,x86_64-windows}.
             env["WINEDLLPATH"] = File(wineDir(ctx), "lib/wine").absolutePath
@@ -265,12 +286,16 @@ object Wine {
             val exit = p.exitValue()
             val pageSize = try { android.system.Os.sysconf(android.system.OsConstants._SC_PAGESIZE) } catch (_: Exception) { 0L }
             if (exit == 0 && (okSeen || text.contains(SNOW_OK_MARK))) {
-                "OK: SNOW runs a Windows program\npage size: $pageSize\nexit $exit\n${text.takeLast(1500)}"
-            } else {
+                "OK: SNOW runs a Windows program\npage size: $pageSize\nexit $exit\n${snowShowLines(text, debug)}"
+            } else if (debug) {
                 // The Box64 log is long; show the end where the failure is, and say how much was cut.
                 val cut = (text.length - 6000).coerceAtLeast(0)
                 val head = if (cut > 0) "(output: ${text.length} chars, first $cut cut)\n" else ""
                 "FAILED: SNOW test exited with $exit (page size: $pageSize)\n$head${text.takeLast(6000)}"
+            } else {
+                "FAILED: SNOW test exited with $exit (page size: $pageSize)\n" +
+                    "Debug log is off. Turn it on below Test SNOW for full logs.\n" +
+                    snowShowLines(text, false)
             }
         } catch (e: Exception) {
             "Could not start SNOW: ${e.message ?: e.javaClass.simpleName}"
