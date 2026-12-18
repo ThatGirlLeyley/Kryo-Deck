@@ -399,10 +399,7 @@ fun MainScreen(
             when (page) {
                 0 -> StatsScreen(ctx)
                 1 -> StoreScreen()
-                2 -> Placeholder(
-                    "Games",
-                    "Per-game presets live here. GameNative comes later as a plugin.",
-                )
+                2 -> GamesScreen(ctx)
                 else -> SettingsScreen(
                     device = device,
                     inputMode = inputMode,
@@ -455,15 +452,6 @@ fun StatsScreen(ctx: Context) {
             }
             HorizontalDivider()
         }
-    }
-}
-
-@Composable
-fun Placeholder(title: String, body: String) {
-    Column(Modifier.fillMaxSize().padding(20.dp)) {
-        Text(title, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(10.dp))
-        Text(body, fontSize = 16.sp)
     }
 }
 
