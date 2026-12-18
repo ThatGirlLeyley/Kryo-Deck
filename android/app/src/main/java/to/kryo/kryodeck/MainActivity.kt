@@ -554,15 +554,15 @@ fun SettingsScreen(
                 }
             },
         ) { Text(if (boxTesting) "Running Box64 test..." else "Test Box64 (run a tiny x86_64 program)") }
-        if (boxTest != null) {
+        boxTest?.let { t ->
             SelectionContainer {
-            Text(
-                boxTest ?: "",
-                fontFamily = FontFamily.Monospace,
-                fontSize = 12.sp,
-                color = if ((boxTest ?: "").contains("KRYODECK BOX64 TEST OK")) MaterialTheme.colorScheme.primary else Color(0xFFFF6B6B),
-                modifier = Modifier.padding(top = 4.dp),
-            )
+                Text(
+                    t,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 12.sp,
+                    color = if (t.contains("KRYODECK BOX64 TEST OK")) MaterialTheme.colorScheme.primary else Color(0xFFFF6B6B),
+                    modifier = Modifier.padding(top = 4.dp),
+                )
             }
         }
         var glibcTest by remember { mutableStateOf<String?>(null) }
@@ -578,15 +578,15 @@ fun SettingsScreen(
                 }
             },
         ) { Text(if (glibcTesting) "Running glibc test..." else "Test glibc (dynamic x86_64 program)") }
-        if (glibcTest != null) {
+        glibcTest?.let { t ->
             SelectionContainer {
-            Text(
-                glibcTest ?: "",
-                fontFamily = FontFamily.Monospace,
-                fontSize = 12.sp,
-                color = if ((glibcTest ?: "").startsWith("OK:")) MaterialTheme.colorScheme.primary else Color(0xFFFF6B6B),
-                modifier = Modifier.padding(top = 4.dp),
-            )
+                Text(
+                    t,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 12.sp,
+                    color = if (t.startsWith("OK:")) MaterialTheme.colorScheme.primary else Color(0xFFFF6B6B),
+                    modifier = Modifier.padding(top = 4.dp),
+                )
             }
         }
         var snowTest by remember { mutableStateOf<String?>(null) }
@@ -607,15 +607,15 @@ fun SettingsScreen(
             snowDebug = !snowDebug
             Wine.setDebug(ctx, snowDebug)
         }) { Text("Debug log: " + if (snowDebug) "On" else "Off", fontSize = 12.sp) }
-        if (snowTest != null) {
+        snowTest?.let { t ->
             SelectionContainer {
-            Text(
-                snowTest ?: "",
-                fontFamily = FontFamily.Monospace,
-                fontSize = 12.sp,
-                color = if ((snowTest ?: "").startsWith("OK:")) MaterialTheme.colorScheme.primary else Color(0xFFFF6B6B),
-                modifier = Modifier.padding(top = 4.dp),
-            )
+                Text(
+                    t,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 12.sp,
+                    color = if (t.startsWith("OK:")) MaterialTheme.colorScheme.primary else Color(0xFFFF6B6B),
+                    modifier = Modifier.padding(top = 4.dp),
+                )
             }
         }
         Spacer(Modifier.height(6.dp))

@@ -173,18 +173,11 @@ object Wine {
         revFile(ctx).writeText(WINE_REV)
     }
 
-    /**
-     * Runs the tiny Windows console program through SNOW (Wine) with Box64.
-     * Box64 wraps the phone's own C library for Wine (the normal Box64 way);
-     * do not put libc.so.6 in BOX64_EMULATED_LIBS: the x86_64 glibc needs
-     * ld-linux internals that Box64 on Android does not provide. First call
-     * extracts Wine (~51 MB) into filesDir/kryoto/runtime/wine and makes the
-     * container prefix (the first wineboot can be slow under Box64).
-     */
     // ---- Debug switch for Test SNOW (off by default: quiet Wine and Box64, short output) ----
 
     private const val DEBUG_PREFS = "kryodeck"
     private const val DEBUG_KEY = "snowDebug"
+    private const val DEBUG_MAX_CHARS = 6000
 
     fun isDebug(ctx: Context): Boolean =
         ctx.getSharedPreferences(DEBUG_PREFS, Context.MODE_PRIVATE).getBoolean(DEBUG_KEY, false)
@@ -193,11 +186,15 @@ object Wine {
         ctx.getSharedPreferences(DEBUG_PREFS, Context.MODE_PRIVATE).edit().putBoolean(DEBUG_KEY, on).apply()
     }
 
-    /** Lines of test output to show: with debug, the tail of everything; without, only real error lines. */
+    /** Test output to show: debug shows the tail of all logs; quiet shows only real Wine error lines. */
     private fun snowShowLines(text: String, debug: Boolean): String {
-        if (debug) return text.takeLast(6000)
-        val lines = text.lines().map { it.trim() }.filter { it.isNotEmpty() }
-            .filter { !it.startsWith("[BOX64]") && !it.startsWith("sh: lscpu") }
+        if (debug) {
+            val cut = (text.length - DEBUG_MAX_CHARS).coerceAtLeast(0)
+            val head = if (cut > 0) "(output: ${text.length} chars, first $cut cut)\n" else ""
+            return head + text.takeLast(DEBUG_MAX_CHARS)
+        }
+        val lines = text.lines().map { it.trim() }
+            .filter { it.isNotEmpty() && !it.startsWith("[BOX64]") && !it.startsWith("sh: lscpu") }
         return if (lines.isEmpty()) "(no output from Wine)" else lines.takeLast(15).joinToString("\n")
     }
 
@@ -217,11 +214,20 @@ object Wine {
         }
     }
 
+    /**
+     * Runs the tiny Windows console program through SNOW (Wine) with Box64.
+     * Box64 wraps the phone's own C library for Wine (the normal Box64 way);
+     * do not put libc.so.6 in BOX64_EMULATED_LIBS: the x86_64 glibc needs
+     * ld-linux internals that Box64 on Android does not provide. First call
+     * extracts Wine (~51 MB) into filesDir/kryoto/runtime/wine and makes the
+     * container prefix (the first wineboot can be slow under Box64).
+     */
     suspend fun runSnowTest(ctx: Context): String = withContext(Dispatchers.IO) {
         if (Build.VERSION.SDK_INT < MIN_API) {
             return@withContext "Box64 needs Android 9 (API ${MIN_API}) or newer; this phone is API ${Build.VERSION.SDK_INT}."
         }
         killStaleWine()
+        val debug = isDebug(ctx)
         val lib = Box64.libFile(ctx)
             ?: return@withContext "libbox64.so is not in the native library folder of this install."
         try {
@@ -250,7 +256,6 @@ object Wine {
             env["HOME"] = home.absolutePath
             env["TMPDIR"] = home.absolutePath
             env["WINEPREFIX"] = prefix.absolutePath
-            val debug = isDebug(ctx)
             env["WINEDEBUG"] = if (debug) "err+fixme+server+process+module" else "-all"
             env["WINEDLLOVERRIDES"] = "winemenubuilder.exe=d;mscoree,mshtml="
             env["BOX64_LOG"] = if (debug) "1" else "0"
@@ -279,24 +284,21 @@ object Wine {
             reader.start()
             if (!p.waitFor(300, TimeUnit.SECONDS)) {
                 p.destroyForcibly()
-                return@withContext "FAILED: SNOW test timed out after 300 seconds (first start makes the Windows prefix).\n${out.toString().trim().takeLast(6000)}"
+                return@withContext "FAILED: SNOW test timed out after 300 seconds (first start makes the Windows prefix).\n" +
+                    snowShowLines(out.toString().trim(), debug)
             }
             reader.join(2000)
             val text = out.toString().trim()
             val exit = p.exitValue()
             val pageSize = try { android.system.Os.sysconf(android.system.OsConstants._SC_PAGESIZE) } catch (_: Exception) { 0L }
-            if (exit == 0 && (okSeen || text.contains(SNOW_OK_MARK))) {
-                "OK: SNOW runs a Windows program\npage size: $pageSize\nexit $exit\n${snowShowLines(text, debug)}"
-            } else if (debug) {
-                // The Box64 log is long; show the end where the failure is, and say how much was cut.
-                val cut = (text.length - 6000).coerceAtLeast(0)
-                val head = if (cut > 0) "(output: ${text.length} chars, first $cut cut)\n" else ""
-                "FAILED: SNOW test exited with $exit (page size: $pageSize)\n$head${text.takeLast(6000)}"
-            } else {
-                "FAILED: SNOW test exited with $exit (page size: $pageSize)\n" +
-                    "Debug log is off. Turn it on below Test SNOW for full logs.\n" +
-                    snowShowLines(text, false)
+            val ok = exit == 0 && (okSeen || text.contains(SNOW_OK_MARK))
+            val header = when {
+                ok -> "OK: SNOW runs a Windows program\npage size: $pageSize\nexit $exit"
+                debug -> "FAILED: SNOW test exited with $exit (page size: $pageSize)"
+                else -> "FAILED: SNOW test exited with $exit (page size: $pageSize)\n" +
+                    "Debug log is off. Turn it on below Test SNOW for full logs."
             }
+            "$header\n${snowShowLines(text, debug)}"
         } catch (e: Exception) {
             "Could not start SNOW: ${e.message ?: e.javaClass.simpleName}"
         }
