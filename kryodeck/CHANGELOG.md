@@ -2,6 +2,9 @@
 
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
+## Build 63
+- Test SNOW with Debug log On now shows more: run time, whether Wine made a prefix, what is in the prefix and ktmp folders, and any Wine process still running. Wine logging is wider too.
+
 ## Build 62
 - Phone build codename fixed from DECKERD to DECKARD. The build flavour and DRIVER_ID are now `deckard`.
 - README now has the graphics driver design plan and the two name Easter eggs.
