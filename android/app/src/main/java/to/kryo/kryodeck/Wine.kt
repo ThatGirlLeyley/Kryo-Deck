@@ -219,6 +219,10 @@ object Wine {
             env["BOX64_NOBANNER"] = "1"
             // Wine lives in <wine>/lib/wine/{x86_64-unix,x86_64-windows}.
             env["WINEDLLPATH"] = File(wineDir(ctx), "lib/wine").absolutePath
+            // Box64 has no wrapped libgcc_s, but Wine's ntdll.so needs
+            // libgcc_s.so.1. Box64 takes the x86_64 one from our x64 lib
+            // folder, so it must be in BOX64_LD_LIBRARY_PATH.
+            env["BOX64_LD_LIBRARY_PATH"] = libDir(ctx).absolutePath
             val p = pb.start()
             val out = StringBuilder()
             val reader = Thread {
