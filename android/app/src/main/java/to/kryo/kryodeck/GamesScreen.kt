@@ -394,8 +394,9 @@ fun GamesScreen(ctx: Context) {
         HorizontalDivider()
         Text(
             "Frost (the built-in player) works like Winlator: a SNOW (Wine) container on the phone " +
-                "with Box64, DXVK and a phone driver or Turnip. GameNative is an optional add-on, not required. " +
-                "Frost is not built yet.",
+                "with Box64, DXVK and a phone driver or Turnip. Play starts the game's first .exe with " +
+                "Box64 and SNOW (Wine). DXVK and the graphics drivers are not built yet. " +
+                "GameNative is an optional add-on, not required.",
             fontSize = 13.sp,
             color = MUTED,
             modifier = Modifier.padding(top = 10.dp, bottom = 8.dp),

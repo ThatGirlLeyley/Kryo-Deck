@@ -8,7 +8,7 @@ import java.io.File
 /** What kind of game a folder holds, and which player could run it. */
 enum class GameKind(val label: String, val canPlay: String) {
     /** Windows .exe / .msi files. */
-    WINDOWS("Windows game", "GameNative add-on (not installed)"),
+    WINDOWS("Windows game", "Frost (built-in player)"),
     /** An Android .apk sitting in the folder. */
     ANDROID("Android app", "Android installer"),
     /** A Linux ARM64 binary, .sh script or .AppImage. */

@@ -2,6 +2,12 @@
 
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
+## Build 72
+- The Play button now starts a Windows game through Frost. Frost unpacks SNOW (Wine) and the x86_64 libraries on the first start (if Test SNOW was not run yet), makes the container prefix, then starts the game's first `.exe` the same way Test SNOW runs: `libbox64.so` runs `wine`, and `wine` runs the exe in the container prefix.
+- The Play button no longer waits for the `launch.sh` script, DXVK or the graphics drivers. Those are for Direct3D games and are not built yet. A Windows program that opens a console or window can start now.
+- Stop now also ends the leftover Wine processes, because `wineserver` keeps the game process.
+- The Games tab now says Windows games can play with Frost.
+
 ## Build 71
 - Fixed the next SNOW crash. Wine maps each PE file (for example `ntdll.dll`) from the app folder, writes the relocations, then asks for read+execute on the `.text` section. On Android 10+ with targetSdk 29+, SELinux says no to `PROT_EXEC` on a private file mapping that was written to (`execmod`). That `mprotect` fails with `EACCES`, so the pages stay read+write. The first call into `ntdll.dll` then faults at `LdrInitializeThunk`.
 - Box64 now handles this in `my_mprotect` (Android patch item 7). When `mprotect` with `PROT_EXEC` fails with `EACCES`, it retries without `PROT_EXEC`. Box64 runs guest code with its own JIT, so the guest pages only need to be readable. Box64 still records the guest protection as read+execute, so the JIT accepts the code.

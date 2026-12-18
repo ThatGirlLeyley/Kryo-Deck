@@ -9,19 +9,20 @@ import java.io.File
  * Wine container on the phone.
  *
  * Layout under the app's private files:
- *   kryoto/runtime/       the parts that make it run (not shipped yet)
- *     launch.sh           entry script: starts Wine with the chosen parts
- *     wine/               Wine (ARM64 build for Android)
- *     box64               Box64 (runs x86/x64 code on ARM)
- *     dxvk/               DXVK (Direct3D to Vulkan)
- *     drivers/            selectable GPU drivers (phone driver, Turnip)
+ *   kryoto/runtime/       the parts that make it run
+ *     wine/               SNOW (Wine for Android, x86_64 glibc programs run by Box64)
+ *     x64/lib/            x86_64 glibc libraries (libgcc_s.so.1 and friends)
+ *     box64               optional Box64 copy; normally libbox64.so from the APK
+ *     dxvk/               DXVK (Direct3D to Vulkan) - not shipped yet
+ *     drivers/            selectable GPU drivers (phone driver, Turnip) - not shipped yet
  *   kryoto/containers/<name>/   one Wine prefix per container
- *     drive_c/            the virtual C: drive
- *     dosdevices/         drive mappings
+ *     prefix/             the Wine prefix (drive_c, dosdevices, ktmp)
  *     container.json      settings this container was made with
  *
- * The player only runs a game when every part is present. Until the runtime
- * is added, [available] is false and play() says what is missing.
+ * play() starts the game's first .exe the same way Test SNOW runs: Box64 runs
+ * SNOW's wine with the container prefix, and the game's folder as the exe path.
+ * DXVK and the graphics drivers are needed for Direct3D games; a program that
+ * only shows a window or a console does not need them.
  */
 object KryotoPlayer : GamePlayer {
     override val id = "kryoto"
@@ -75,20 +76,11 @@ object KryotoPlayer : GamePlayer {
 
     // ---- runtime parts ----
 
-    /** Names of runtime parts that are missing right now. Empty means ready. */
+    /** Names of runtime parts missing in this install. Empty means play() can start.
+     *  SNOW unpacks from the APK on the first Play, so it is not listed here. */
     fun missingParts(ctx: Context): List<String> {
-        val rt = runtimeDir(ctx)
         val missing = ArrayList<String>()
-        if (!File(rt, "launch.sh").isFile) missing.add("launcher script")
-        val wine = File(rt, "wine")
-        if (!wine.isDirectory || wine.list()?.isEmpty() != false) missing.add("SNOW")
-        val box64 = File(rt, "box64")
-        // Box64 can come from the APK native libs (libbox64.so) or the runtime folder.
-        if (!box64.isFile && !Box64.isPresent(ctx)) missing.add("Box64")
-        val dxvk = File(rt, "dxvk")
-        if (!dxvk.isDirectory || dxvk.list()?.isEmpty() != false) missing.add("DXVK")
-        val drivers = File(rt, "drivers")
-        if (!drivers.isDirectory || drivers.list()?.isEmpty() != false) missing.add("graphics drivers")
+        if (!Box64.isPresent(ctx) && !File(runtimeDir(ctx), "box64").isFile) missing.add("Box64")
         return missing
     }
 
@@ -146,6 +138,9 @@ object KryotoPlayer : GamePlayer {
             if (running?.isAlive == true) {
                 return "A game is already running in Frost (${runningGame ?: "game"}). Stop it first."
             }
+            if (Build.VERSION.SDK_INT < Wine.MIN_API) {
+                return "Box64 needs Android 9 (API ${Wine.MIN_API}) or newer; this phone is API ${Build.VERSION.SDK_INT}."
+            }
             if (game.folder == null || !game.folder.isDirectory) return "This game is not on the phone."
             if (game.kind != GameKind.WINDOWS) {
                 return "Frost runs Windows games in a SNOW (Wine) container. This game type is not supported yet."
@@ -156,35 +151,29 @@ object KryotoPlayer : GamePlayer {
                 return "Frost is not ready: missing ${missing.joinToString(", ")}. " +
                     "The runtime goes in ${runtimeDir(ctx).path}."
             }
+            val lib = Box64.libFile(ctx) ?: File(runtimeDir(ctx), "box64")
+            if (!lib.isFile) return "Box64 is not in this install."
+            // Unpacks SNOW and the x86_64 libs on the first start.
+            Wine.prepareSnow(ctx)?.let { return it }
+            val wine = File(Wine.wineDir(ctx), "bin/wine")
+            if (!wine.isFile) return "SNOW (Wine) is missing: ${wine.path}"
             val container = ensureContainer(ctx, settings)
-            val rt = runtimeDir(ctx)
-            val driver = when (settings.graphicsDriver) {
-                "Turnip" -> File(rt, "drivers/turnip")
-                else -> File(rt, "drivers/phone")
-            }
-            val dxvk = if (settings.dxvk == "WineD3D") "wined3d" else "dxvk"
-            // The launcher script owns Wine, Box64 and the driver; the app only
-            // prepares the container and passes the choices.
-            val cmd = listOf(
-                "sh", File(rt, "launch.sh").path,
-                "--container", File(container, "prefix").path,
-                "--game", exe.path,
-                "--workdir", exe.parentFile?.path ?: game.folder.path,
-                "--wine", File(rt, "wine").path,
-                "--box64", File(rt, "box64").path,
-                "--dxvk", dxvk,
-                "--dxvk-path", File(rt, "dxvk").path,
-                "--driver", driver.path,
-                "--box64-preset", settings.box64,
-                "--resolution", settings.screenSize,
-                "--name", game.title,
-            )
+            val prefix = File(container, "prefix")
+            // Same folders the Test SNOW run makes: the prefix and its ktmp socket folder.
+            File(prefix, "drive_c/Windows").mkdirs()
+            File(prefix, "dosdevices").mkdirs()
+            File(prefix, "ktmp").mkdirs()
+            Wine.killStaleWine()
+            val env = HashMap(Wine.snowEnv(ctx, debug = false))
+            env["WINEPREFIX"] = prefix.path
+            env["BOX64_PRESET"] = settings.box64
+            env["KRYODECK_DRIVER"] = settings.graphicsDriver
+            // The same command Test SNOW runs: Box64 runs Wine, Wine runs the exe.
+            val cmd = listOf(lib.absolutePath, wine.absolutePath, exe.absolutePath)
             val pb = ProcessBuilder(cmd)
-                .directory(container)
+                .directory(prefix)
                 .redirectErrorStream(true)
-            pb.environment()["BOX64_PRESET"] = settings.box64
-            pb.environment()["WINEPREFIX"] = File(container, "prefix").path
-            pb.environment()["KRYODECK_DRIVER"] = settings.graphicsDriver
+            pb.environment().putAll(env)
             val p = pb.start()
             running = p
             runningGame = game.title
@@ -213,6 +202,8 @@ object KryotoPlayer : GamePlayer {
                 Thread.sleep(400)
                 if (p.isAlive) p.destroyForcibly()
             }
+            // Wine keeps the game in wineserver, so end the leftover Wine processes too.
+            Wine.killStaleWine()
             running = null
             runningGame = null
             null

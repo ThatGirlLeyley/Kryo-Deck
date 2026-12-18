@@ -36,21 +36,29 @@ object Wine {
     fun rootDir(ctx: Context): File = File(File(ctx.filesDir, "kryoto"), "runtime/x64")
     fun libDir(ctx: Context): File = File(rootDir(ctx), "lib")
 
+    /** Copies the x86_64 glibc libraries out of the APK if they are not there yet. */
+    private fun ensureX64Libs(ctx: Context) {
+        val libs = libDir(ctx)
+        libs.mkdirs()
+        for (name in LIBS) {
+            val dst = File(libs, name)
+            if (!dst.isFile || dst.length() == 0L) {
+                ctx.assets.open("$LIBS_ASSET_DIR/$name").use { input -> dst.outputStream().use { input.copyTo(it) } }
+            }
+            dst.setReadable(true, false)
+            dst.setExecutable(true, false)
+        }
+    }
+
     /** Copies the test program and the x86_64 glibc libraries out of the APK. */
     private fun unpack(ctx: Context): File? {
         val root = rootDir(ctx)
-        val libs = libDir(ctx)
-        libs.mkdirs()
+        root.mkdirs()
         val exe = File(root, "hello-dyn.x86_64")
         ctx.assets.open(TEST_ASSET).use { input -> exe.outputStream().use { input.copyTo(it) } }
         exe.setReadable(true, false)
         exe.setExecutable(true, false)
-        for (name in LIBS) {
-            val dst = File(libs, name)
-            ctx.assets.open("$LIBS_ASSET_DIR/$name").use { input -> dst.outputStream().use { input.copyTo(it) } }
-            dst.setReadable(true, false)
-            dst.setExecutable(true, false)
-        }
+        ensureX64Libs(ctx)
         return exe
     }
 
@@ -146,6 +154,23 @@ object Wine {
         File(wineDir(ctx), "bin/wine").isFile &&
             revFile(ctx).let { it.isFile && it.readText().trim() == WINE_REV }
 
+    /**
+     * Makes Frost ready to start a Windows program: unpacks SNOW (Wine) and the
+     * x86_64 glibc libraries if they are not there yet. Returns null on success,
+     * or a short error message.
+     */
+    suspend fun prepareSnow(ctx: Context): String? = withContext(Dispatchers.IO) {
+        try {
+            rootDir(ctx).mkdirs()
+            ensureX64Libs(ctx)
+            if (!isWineReady(ctx)) extractWine(ctx)
+            if (File(wineDir(ctx), "bin/wine").isFile) null
+            else "SNOW (Wine) did not unpack: ${File(wineDir(ctx), "bin/wine").path} is missing."
+        } catch (e: Exception) {
+            "Could not unpack SNOW: ${e.message ?: e.javaClass.simpleName}"
+        }
+    }
+
     private fun extractWine(ctx: Context) {
         val dir = wineDir(ctx)
         dir.mkdirs()
@@ -198,8 +223,8 @@ object Wine {
         return if (lines.isEmpty()) "(no output from Wine)" else lines.takeLast(15).joinToString("\n")
     }
 
-    /** Kills wine/wineserver processes left from an earlier test run (same app only). */
-    private fun killStaleWine() {
+    /** Kills wine/wineserver processes left from an earlier run (same app only). */
+    fun killStaleWine() {
         val myPid = android.os.Process.myPid()
         val proc = File("/proc")
         proc.listFiles()?.forEach { dir ->
@@ -216,7 +241,8 @@ object Wine {
 
     private class SnowRun(val exit: Int, val ok: Boolean, val timedOut: Boolean, val crashed: Boolean, val text: String)
 
-    private fun snowEnv(ctx: Context, debug: Boolean): Map<String, String> {
+    /** The environment for running a Windows program in SNOW: Box64 path, Wine DLL path, prefix. */
+    fun snowEnv(ctx: Context, debug: Boolean): Map<String, String> {
         val home = rootDir(ctx)
         val prefix = prefixDir(ctx)
         val env = HashMap(System.getenv())
