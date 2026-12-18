@@ -98,12 +98,17 @@ fun InstallBrowserDialog(
         }
     }
 
-    // An ad page must never stay open: go back to the game page and say so.
+    // An ad page must never stay open: load the kryo.to game page fresh and say so.
+    // A fresh load (not goBack) clears any leftover modal or blur from the page.
     fun bounceFromAd(view: WebView?) {
         adClosed = true
         status = "Ad closed. Back on the kryo.to game page. Tap Download again."
         if (view == null) return
-        if (view.canGoBack()) view.goBack() else view.loadUrl(pageUrl)
+        try {
+            view.stopLoading()
+            view.clearHistory()
+            view.loadUrl(pageUrl)
+        } catch (_: Exception) {}
     }
 
     val web = remember {
@@ -118,8 +123,10 @@ fun InstallBrowserDialog(
             webViewClient = object : WebViewClient() {
                 override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
                     val u = request?.url?.toString()
-                    if (blockAds && u != null && AdBlock.shouldBlock(ctx, u)) {
-                        // Empty answer: the ad file is never downloaded.
+                    // Block only a main page on a blocked ad host. Page files (frames, scripts,
+                    // images) must load: kryo.to's own Download click shows an ad overlay, and
+                    // cutting its files leaves the page blurred with no way to close the ad.
+                    if (blockAds && u != null && request?.isForMainFrame == true && AdBlock.shouldBlock(ctx, u)) {
                         return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
                     }
                     return super.shouldInterceptRequest(view, request)

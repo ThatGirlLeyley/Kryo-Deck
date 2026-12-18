@@ -2,6 +2,11 @@
 
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
+## Build 87
+- Fixed the blurred download page: tapping Download on kryo.to shows an ad overlay inside the page. Blocking the ad's page files left the overlay's blur on screen with no way to close it. The blocker now only blocks a whole ad page (main page on a blocked host); page files load so the overlay works.
+- When the window leaves kryo.to for an ad page, it now loads the game page fresh (not Back), so no blur or modal is left behind.
+- Settings wording now says it closes ad pages that open in the download window. The switch is still on by default.
+
 ## Build 86
 - Removed the Cleaner tab for now. The tab bar is back to Stats, Store, Games and Settings. The Cleaner code stays in the project, so it can come back later after a game download works.
 
