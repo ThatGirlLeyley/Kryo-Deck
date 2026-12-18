@@ -18,7 +18,8 @@ android {
     }
 
     // One fixed key for every build. CI writes android/kryodeck.keystore from the
-    // KRYODECK_KEYSTORE_BASE64 GitHub secret (the file is not in the repo).
+    // KRYODECK_KEYSTORE_BASE64 GitHub secret (the file is not in the repo; the
+    // password comes from KRYODECK_KEYSTORE_PASSWORD or defaults to "kryodeck").
     // Android only installs an update over an app with the same key, so this must
     // stay the same across builds.
     val storePassword = System.getenv("KRYODECK_STORE_PASSWORD")?.ifBlank { null } ?: "kryodeck"
