@@ -3,6 +3,8 @@ package to.kryo.kryodeck
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.Bundle
+import android.view.KeyEvent
+import android.view.MotionEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Image
@@ -37,6 +39,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -59,6 +62,48 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent { App() }
+    }
+
+    // D-pad left/right changes tab (the left stick is handled below).
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+            val dir = when (event.keyCode) {
+                KeyEvent.KEYCODE_DPAD_LEFT -> -1
+                KeyEvent.KEYCODE_DPAD_RIGHT -> 1
+                else -> 0
+            }
+            val handler = MainActivity.onHorizontal
+            if (dir != 0 && handler != null) {
+                handler(dir)
+                return true
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    // Left analog stick (and hat switch) left/right changes tab, with a short pause between moves.
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        val handler = MainActivity.onHorizontal
+        if (event.action == MotionEvent.ACTION_MOVE && handler != null) {
+            val hat = event.getAxisValue(MotionEvent.AXIS_HAT_X)
+            val stick = event.getAxisValue(MotionEvent.AXIS_X)
+            val dir = when {
+                hat <= -0.5f || stick <= -0.6f -> -1
+                hat >= 0.5f || stick >= 0.6f -> 1
+                else -> 0
+            }
+            if (dir != 0 && event.eventTime - lastHorizontalAt > 350) {
+                lastHorizontalAt = event.eventTime
+                handler(dir)
+                return true
+            }
+        }
+        return super.dispatchGenericMotionEvent(event)
+    }
+
+    companion object {
+        var onHorizontal: ((Int) -> Unit)? = null
+        private var lastHorizontalAt = 0L
     }
 }
 
@@ -279,6 +324,15 @@ fun MainScreen(
         }
     }
     val useController = inputMode == InputMode.CONTROLLER || controllerOn
+    DisposableEffect(pager) {
+        MainActivity.onHorizontal = { dir ->
+            scope.launch {
+                val target = (pager.currentPage + dir).coerceIn(0, tabs.size - 1)
+                if (target != pager.currentPage) pager.animateScrollToPage(target)
+            }
+        }
+        onDispose { MainActivity.onHorizontal = null }
+    }
 
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -350,7 +404,7 @@ fun MainScreen(
 
         HorizontalDivider()
         Text(
-            if (useController) "Press A to select  ·  D-pad to move  ·  Press B to go back"
+            if (useController) "D-pad or left stick left/right changes tab  ·  Press A to select"
             else "Swipe left or right to change tab  ·  Tap the tabs at the top too",
             Modifier.fillMaxWidth().padding(10.dp),
             fontSize = 13.sp,
