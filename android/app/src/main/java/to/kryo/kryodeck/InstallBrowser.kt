@@ -14,7 +14,10 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -25,6 +28,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -149,8 +153,23 @@ fun InstallBrowserDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         Surface(Modifier.fillMaxSize()) {
-            Column(Modifier.fillMaxSize().padding(12.dp)) {
-                Text("Download $title", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+            Column(
+                Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(12.dp),
+            ) {
+                // Close stays at the top, so the phone's bottom bar cannot hide it.
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "Download $title",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 17.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    OutlinedButton(onClick = onClose) { Text("Close") }
+                }
                 Text(
                     "kryo.to wants a browser check for this download. Tap Download on the page below. " +
                         "kryo.to's first click opens an ad: close the ad (Back) and tap Download again. " +
@@ -167,16 +186,12 @@ fun InstallBrowserDialog(
                 )
                 AndroidView(factory = { web }, modifier = Modifier.weight(1f).fillMaxWidth())
                 Spacer(Modifier.height(6.dp))
-                Row(Modifier.fillMaxWidth()) {
-                    OutlinedButton(onClick = onClose) { Text("Close") }
-                    Spacer(Modifier.weight(1f))
-                    Text(
-                        "Game: $slug",
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 10.dp),
-                    )
-                }
+                Text(
+                    "Game: $slug",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
             }
         }
     }

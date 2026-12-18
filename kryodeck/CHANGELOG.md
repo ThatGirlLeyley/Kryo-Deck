@@ -2,6 +2,10 @@
 
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
+## Build 79
+- Fixed the download window: the **Close** button moved to the top row, next to the title. The phone's bottom bar could hide it at the bottom of the screen.
+- The window now keeps its content away from the phone's top and bottom system bars.
+
 ## Build 78
 - Added a **Downloads** panel at the top of the Games tab. Each game download shows its own row: title, progress bar while downloading or checking, and the result (installed, waiting for the browser check, failed or cancelled).
 - The panel keeps the last 10 downloads. A **Clear finished** button removes finished rows and keeps running ones.
