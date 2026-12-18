@@ -21,6 +21,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -253,7 +255,8 @@ fun MainScreen(
 ) {
     val ctx = LocalContext.current
     val device = Devices.byId(deviceId)
-    var tab by remember { mutableStateOf(0) }
+    val tabs = listOf("Stats", "Cleanup", "Games", "Settings")
+    val pager = rememberPagerState(pageCount = { tabs.size })
     val scope = rememberCoroutineScope()
     var update by remember { mutableStateOf<Updater.Info?>(null) }
     var updateMsg by remember { mutableStateOf<String?>(null) }
@@ -276,11 +279,27 @@ fun MainScreen(
         }
     }
     val useController = inputMode == InputMode.CONTROLLER || controllerOn
-    val tabs = listOf("Stats", "Cleanup", "Games", "Settings")
 
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
             KryoBrand(subtitle = device.name.uppercase())
+        }
+        HorizontalDivider()
+        Row(Modifier.fillMaxWidth()) {
+            tabs.forEachIndexed { i, name ->
+                Box(
+                    Modifier.weight(1f).clickable {
+                        scope.launch { pager.animateScrollToPage(i) }
+                    }.padding(vertical = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        name,
+                        fontWeight = if (pager.currentPage == i) FontWeight.Bold else FontWeight.Normal,
+                        color = if (pager.currentPage == i) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
         }
         HorizontalDivider()
 
@@ -303,8 +322,8 @@ fun MainScreen(
             }
         }
 
-        Box(Modifier.weight(1f).fillMaxWidth()) {
-            when (tab) {
+        HorizontalPager(state = pager, modifier = Modifier.weight(1f).fillMaxWidth()) { page ->
+            when (page) {
                 0 -> StatsScreen(ctx)
                 1 -> Placeholder(
                     "Cleanup",
@@ -332,25 +351,11 @@ fun MainScreen(
         HorizontalDivider()
         Text(
             if (useController) "Press A to select  ·  D-pad to move  ·  Press B to go back"
-            else "Tap to select  ·  Tap Back to go back",
+            else "Swipe left or right to change tab  ·  Tap the tabs at the top too",
             Modifier.fillMaxWidth().padding(10.dp),
             fontSize = 13.sp,
             color = MaterialTheme.colorScheme.primary,
         )
-        Row(Modifier.fillMaxWidth()) {
-            tabs.forEachIndexed { i, name ->
-                Box(
-                    Modifier.weight(1f).clickable { tab = i }.padding(vertical = 14.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        name,
-                        fontWeight = if (tab == i) FontWeight.Bold else FontWeight.Normal,
-                        color = if (tab == i) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                    )
-                }
-            }
-        }
     }
 }
 
