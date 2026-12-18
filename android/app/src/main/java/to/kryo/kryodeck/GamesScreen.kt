@@ -393,7 +393,7 @@ fun GamesScreen(ctx: Context) {
         Spacer(Modifier.height(16.dp))
         HorizontalDivider()
         Text(
-            "Frost (the built-in player) works like Winlator: a Wine container on the phone " +
+            "Frost (the built-in player) works like Winlator: a SNOW (Wine) container on the phone " +
                 "with Box64, DXVK and a phone driver or Turnip. GameNative is an optional add-on, not required. " +
                 "Frost is not built yet.",
             fontSize = 13.sp,

@@ -525,7 +525,7 @@ fun SettingsScreen(
         var driver by remember { mutableStateOf(ps.graphicsDriver) }
         var dxvk by remember { mutableStateOf(ps.dxvk) }
         var box64 by remember { mutableStateOf(ps.box64) }
-        Text("Frost is the built-in player. Winlator-style Wine container on the phone with Box64, DXVK and a selectable graphics driver.")
+        Text("Frost is the built-in player. Winlator-style Windows container on the phone with SNOW (Wine), Box64, DXVK and a selectable graphics driver. SNOW = Software Not On Windows.")
         Text("Container: ${KryotoPlayer.containerDir(ctx).path}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text(
             "Runtime: " + KryotoPlayer.missingParts(ctx).let { if (it.isEmpty()) "ready" else "missing ${it.joinToString(", ")}" },

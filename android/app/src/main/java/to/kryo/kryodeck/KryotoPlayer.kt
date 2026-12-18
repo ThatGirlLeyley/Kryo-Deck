@@ -54,7 +54,7 @@ object KryotoPlayer : GamePlayer {
         val sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         return PlaySettings(
             container = CONTAINER_NAME,
-            wine = sp.getString(KEY_WINE, "Wine") ?: "Wine",
+            wine = sp.getString(KEY_WINE, "SNOW") ?: "SNOW",
             graphicsDriver = if (turnip) "Turnip"
                 else sp.getString(KEY_DRIVER, "Phone driver") ?: "Phone driver",
             dxvk = sp.getString(KEY_DXVK, "DXVK") ?: "DXVK",
@@ -81,7 +81,7 @@ object KryotoPlayer : GamePlayer {
         val missing = ArrayList<String>()
         if (!File(rt, "launch.sh").isFile) missing.add("launcher script")
         val wine = File(rt, "wine")
-        if (!wine.isDirectory || wine.list()?.isEmpty() != false) missing.add("Wine")
+        if (!wine.isDirectory || wine.list()?.isEmpty() != false) missing.add("SNOW")
         val box64 = File(rt, "box64")
         // Box64 can come from the APK native libs (libbox64.so) or the runtime folder.
         if (!box64.isFile && !Box64.isPresent(ctx)) missing.add("Box64")
@@ -148,7 +148,7 @@ object KryotoPlayer : GamePlayer {
             }
             if (game.folder == null || !game.folder.isDirectory) return "This game is not on the phone."
             if (game.kind != GameKind.WINDOWS) {
-                return "Frost runs Windows games in a Wine container. This game type is not supported yet."
+                return "Frost runs Windows games in a SNOW (Wine) container. This game type is not supported yet."
             }
             val exe = findExe(game.folder) ?: return "No .exe found in the game folder."
             val missing = missingParts(ctx)

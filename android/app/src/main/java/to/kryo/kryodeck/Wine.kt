@@ -8,7 +8,8 @@ import java.io.File
 import java.util.concurrent.TimeUnit
 
 /**
- * Frost runtime work toward Wine (milestone 2).
+ * Frost runtime work toward SNOW (milestone 2). SNOW = Software Not On Windows,
+ * the Frost name for its Wine layer.
  *
  * Wine is a set of dynamic x86_64 Linux programs: they need the x86_64 glibc
  * (ld-linux-x86-64.so.2 and libc.so.6) and its other shared libraries. Before
@@ -100,6 +101,7 @@ object Wine {
     /**
      * Runs the dynamic x86_64 test with the shipped glibc, then once more with
      * the phone's C library wrapped (to show both paths).
+     * SNOW = Software Not On Windows, the Frost name for Wine.
      */
     suspend fun runGlibcTest(ctx: Context): String = withContext(Dispatchers.IO) {
         if (Build.VERSION.SDK_INT < MIN_API) {
@@ -119,7 +121,7 @@ object Wine {
         val ok = emulated.contains(OK_MARK)
         val header = if (ok) "OK: x86_64 glibc runs under Box64\n" else "FAILED: x86_64 glibc did not run\n"
         "$header" +
-            "--- with shipped x86_64 glibc (Wine style) ---\n$emulated\n" +
+            "--- with shipped x86_64 glibc (SNOW style) ---\n$emulated\n" +
             "--- with phone libc wrapped ---\n$wrapped"
     }
 }

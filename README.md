@@ -68,18 +68,18 @@ What it does now (v0.1, skeleton):
   the app; other links (mailto:, intent:) go to the system.
 - **Player interface:** the Games tab calls only `canPlay`, `play` and `stop`
   on a `GamePlayer` (`Players.kt`). The built-in player is **Frost**
-  (object `KryotoPlayer`, `KryotoPlayer.kt`), Winlator-style: it makes a Wine container (prefix)
+  (object `KryotoPlayer`, `KryotoPlayer.kt`), Winlator-style: it makes a SNOW (Wine) container (prefix)
   under `kryoto/containers/Kryodeck`, saves the choices (driver, DXVK or
   WineD3D, Box64 preset, screen size; Settings > Frost), finds the
-  game's `.exe`, and starts it through `kryoto/runtime/launch.sh` with Wine,
-  Box64, DXVK and the chosen driver. The runtime parts (Wine, Box64, DXVK,
+  game's `.exe`, and starts it through `kryoto/runtime/launch.sh` with SNOW (Wine),
+  Box64, DXVK and the chosen driver. **SNOW** = Software Not On Windows, the Frost name for its Wine layer. The runtime parts (SNOW/Wine, Box64, DXVK,
   drivers, launcher script) are not in the app yet, so Play says what is
   missing. Stop ends the started process. The optional **GameNative add-on**
   implements the same interface and is not installed yet. **Box64** (MIT,
   v0.4.4) is now bundled in the APK as `lib/arm64-v8a/libbox64.so` (built
   from source with `android/box64/build-box64-android.sh`); Settings > Frost
   has a "Test Box64" button that runs a tiny x86_64 test program from
-  the APK. Needs Android 9 or newer. Wine, DXVK and drivers are still to do.
+  the APK. Needs Android 9 or newer. SNOW (Wine), DXVK and drivers are still to do. Step 1 of SNOW is in: a shipped x86_64 glibc and a dynamic x86_64 test (Settings > Frost > Test glibc).
 - **Cleanup (code kept, tab hidden for now):** pick a folder with Android's
   folder picker, scan for junk, delete ticked items after a confirm screen,
   and keep a short history. The Cleanup tab was replaced by the Store tab;
