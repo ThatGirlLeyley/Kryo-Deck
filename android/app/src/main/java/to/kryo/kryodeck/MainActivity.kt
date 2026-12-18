@@ -187,8 +187,8 @@ fun App() {
 fun KryoBrand(subtitle: String? = null) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Image(
-            painter = painterResource(R.drawable.kryo_logo),
-            contentDescription = "Kryoto logo",
+            painter = painterResource(R.drawable.kryodeck_icon),
+            contentDescription = "Kryodeck logo",
             modifier = Modifier.size(34.dp),
         )
         Spacer(Modifier.width(10.dp))

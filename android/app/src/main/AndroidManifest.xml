@@ -6,7 +6,8 @@
 
     <application
         android:allowBackup="true"
-        android:icon="@drawable/kryo_logo"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher"
         android:label="Kryodeck"
         android:supportsRtl="true"
         android:theme="@style/Theme.Kryodeck">
