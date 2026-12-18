@@ -28,6 +28,11 @@ android {
         }
     }
 
+    androidResources {
+        // snow-wine.zip is already compressed; store it as is.
+        noCompress += "zip"
+    }
+
     // One fixed key for every build. CI writes android/kryodeck.keystore from the
     // KRYODECK_KEYSTORE_BASE64 GitHub secret (the file is not in the repo; the
     // password comes from KRYODECK_KEYSTORE_PASSWORD or defaults to "kryodeck").

@@ -6,6 +6,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.TimeUnit
+import java.util.zip.ZipInputStream
 
 /**
  * Frost runtime work toward SNOW (milestone 2). SNOW = Software Not On Windows,
@@ -124,5 +125,122 @@ object Wine {
         "$header" +
             "--- with shipped x86_64 glibc (SNOW style) ---\n$emulated\n" +
             "--- with phone libc wrapped ---\n$wrapped"
+    }
+
+    // ---- SNOW (Wine) ----
+
+    private const val WINE_ASSET = "snow-wine.zip"
+    private const val SNOW_TEST_ASSET = "snow-test.exe"
+    private const val SNOW_OK_MARK = "KRYODECK SNOW TEST OK"
+
+    /** Where Wine lives: filesDir/kryoto/runtime/wine (same place KryotoPlayer expects). */
+    fun wineDir(ctx: Context): File = File(File(ctx.filesDir, "kryoto/runtime"), "wine")
+
+    /** KryotoPlayer's container prefix for the default container "Kryodeck". */
+    fun prefixDir(ctx: Context): File = File(File(ctx.filesDir, "kryoto/containers/Kryodeck"), "prefix")
+
+    fun isWineReady(ctx: Context): Boolean = File(wineDir(ctx), "bin/wine").isFile
+
+    private fun extractWine(ctx: Context) {
+        val dir = wineDir(ctx)
+        dir.mkdirs()
+        ZipInputStream(ctx.assets.open(WINE_ASSET).buffered()).use { zip ->
+            var e = zip.nextEntry
+            while (e != null) {
+                val name = e.name
+                // The zip stores symlinks as small text files; a plain path check keeps us inside dir.
+                val out = File(dir, name)
+                if (e.isDirectory) {
+                    out.mkdirs()
+                } else if (!name.startsWith("bin/") || name == "bin/wine" || name == "bin/wineserver") {
+                    out.parentFile?.mkdirs()
+                    out.outputStream().use { zip.copyTo(it) }
+                }
+                e = zip.nextEntry
+            }
+        }
+        for (f in listOf(File(dir, "bin/wine"), File(dir, "bin/wineserver"))) {
+            f.setReadable(true, false)
+            f.setExecutable(true, false)
+        }
+        val unix = File(dir, "lib/wine/x86_64-unix")
+        unix.listFiles()?.forEach { if (it.isFile) it.setExecutable(true, false) }
+    }
+
+    /**
+     * Runs the tiny Windows console program through SNOW (Wine) with Box64
+     * and the shipped x86_64 glibc. First call extracts Wine (~300 MB) into
+     * filesDir/kryoto/runtime/wine and makes the container prefix.
+     */
+    suspend fun runSnowTest(ctx: Context): String = withContext(Dispatchers.IO) {
+        if (Build.VERSION.SDK_INT < MIN_API) {
+            return@withContext "Box64 needs Android 9 (API ${MIN_API}) or newer; this phone is API ${Build.VERSION.SDK_INT}."
+        }
+        val lib = Box64.libFile(ctx)
+            ?: return@withContext "libbox64.so is not in the native library folder of this install."
+        try {
+            unpack(ctx)
+            if (!isWineReady(ctx)) extractWine(ctx)
+        } catch (e: Exception) {
+            return@withContext "Could not unpack SNOW: ${e.message ?: e.javaClass.simpleName}"
+        }
+        val wine = File(wineDir(ctx), "bin/wine")
+        val prefix = prefixDir(ctx)
+        prefix.mkdirs()
+        // Wine's server keeps its socket folder under its config dir; Android has no /tmp,
+        // so the bundled wineserver/ntdll use a relative "ktmp" folder inside the prefix.
+        File(prefix, "ktmp").mkdirs()
+        val exe = File(prefix.parentFile, SNOW_TEST_ASSET)
+        try {
+            ctx.assets.open(SNOW_TEST_ASSET).use { input -> exe.outputStream().use { input.copyTo(it) } }
+        } catch (e: Exception) {
+            return@withContext "Could not copy the Windows test program out of the APK: ${e.message ?: e.javaClass.simpleName}"
+        }
+        val home = rootDir(ctx)
+        return@withContext try {
+            val pb = ProcessBuilder(lib.absolutePath, wine.absolutePath, exe.absolutePath)
+            pb.directory(prefix)
+            pb.redirectErrorStream(true)
+            val env = pb.environment()
+            env["HOME"] = home.absolutePath
+            env["TMPDIR"] = home.absolutePath
+            env["WINEPREFIX"] = prefix.absolutePath
+            env["WINEDEBUG"] = "-all"
+            env["WINEDLLOVERRIDES"] = "winemenubuilder.exe=d;mscoree,mshtml="
+            env["BOX64_LOG"] = "0"
+            env["BOX64_NOBANNER"] = "1"
+            env["BOX64_EMULATED_LIBS"] = "libc.so.6:libm.so.6:libdl.so.2:libpthread.so.0:librt.so.1"
+            env["BOX64_LD_LIBRARY_PATH"] = libDir(ctx).absolutePath
+            // Keep Box64's own folder and Wine's program path visible to Wine.
+            env["WINEDLLPATH"] = File(wineDir(ctx), "lib/wine/x86_64-unix").absolutePath
+            val p = pb.start()
+            val out = StringBuilder()
+            val reader = Thread {
+                try {
+                    p.inputStream.bufferedReader().use { r ->
+                        var line = r.readLine()
+                        while (line != null) {
+                            if (out.length < 20000) out.append(line).append('\n')
+                            line = r.readLine()
+                        }
+                    }
+                } catch (_: Exception) {}
+            }
+            reader.start()
+            if (!p.waitFor(180, TimeUnit.SECONDS)) {
+                p.destroyForcibly()
+                return@withContext "FAILED: SNOW test timed out after 180 seconds (first start makes the Windows prefix).\n${out.toString().trim()}"
+            }
+            reader.join(2000)
+            val text = out.toString().trim()
+            val exit = p.exitValue()
+            if (exit == 0 && text.contains(SNOW_OK_MARK)) {
+                "OK: SNOW runs a Windows program\nexit $exit\n$text"
+            } else {
+                "FAILED: SNOW test exited with $exit\n$text"
+            }
+        } catch (e: Exception) {
+            "Could not start SNOW: ${e.message ?: e.javaClass.simpleName}"
+        }
     }
 }

@@ -582,6 +582,28 @@ fun SettingsScreen(
                 modifier = Modifier.padding(top = 4.dp),
             )
         }
+        var snowTest by remember { mutableStateOf<String?>(null) }
+        var snowTesting by remember { mutableStateOf(false) }
+        OutlinedButton(
+            enabled = !snowTesting,
+            onClick = {
+                snowTesting = true
+                snowTest = null
+                testScope.launch {
+                    snowTest = Wine.runSnowTest(ctx)
+                    snowTesting = false
+                }
+            },
+        ) { Text(if (snowTesting) "Running SNOW test (first run unpacks Wine)..." else "Test SNOW (run a tiny Windows program)") }
+        if (snowTest != null) {
+            Text(
+                snowTest ?: "",
+                fontFamily = FontFamily.Monospace,
+                fontSize = 12.sp,
+                color = if ((snowTest ?: "").startsWith("OK:")) MaterialTheme.colorScheme.primary else Color(0xFFFF6B6B),
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        }
         Spacer(Modifier.height(6.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             OutlinedButton(onClick = {

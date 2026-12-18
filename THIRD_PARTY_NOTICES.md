@@ -50,3 +50,18 @@ shared libraries, unmodified, in the APK assets under `x64libs/`.
 - Source: https://sourceware.org/git/glibc.git (glibc 2.39), https://gcc.gnu.org (libgcc)
 - Licenses: https://www.gnu.org/licenses/lgpl-2.1.html, https://gcc.gnu.org/onlinedocs/libstdc++/manual/license.html
 - The tiny test program `hello-dyn.x86_64` is Kryodeck's own code.
+
+# SNOW (Wine)
+
+SNOW (Software Not On Windows) is Frost's name for its Wine layer. It carries
+an unmodified Wine 11.23 build for x86_64 Linux from the Kron4ek Wine-Builds
+project, pruned to the files needed to run Windows programs (bin/wine,
+bin/wineserver, lib/wine and share/wine/nls). Two string patches change the
+hard-coded /tmp wine server folder to a relative "ktmp" folder, because
+Android has no /tmp. Wine is free software under the LGPL-2.1-or-later.
+
+- Wine source: https://github.com/wine-mirror/wine (tag `wine-11.23`)
+- Build used: https://github.com/Kron4ek/Wine-Builds (release 11.23, wine-11.23-amd64.tar.xz)
+- License: LGPL-2.1-or-later, https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html
+- In the APK: `assets/snow-wine.zip`, unpacked to filesDir/kryoto/runtime/wine on first use.
+- The tiny Windows console test `snow-test.exe` is Kryodeck's own code.
