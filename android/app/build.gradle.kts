@@ -49,16 +49,16 @@ android {
     }
 
     // Phone build codenames, one per driver set.
-    // DECKERD = on-device GPU driver for phone hardware (Mali main branch; other
+    // DECKARD = on-device GPU driver for phone hardware (Mali main branch; other
     //   phone GPU branches, like Apple, can sit under the same codename later).
     // Garden  = on-device driver for other handhelds that are not phone-based.
     flavorDimensions += "driver"
     productFlavors {
-        create("deckerd") {
+        create("deckard") {
             dimension = "driver"
-            buildConfigField("String", "DRIVER_CODENAME", "\"DECKERD\"")
+            buildConfigField("String", "DRIVER_CODENAME", "\"DECKARD\"")
             buildConfigField("String", "DRIVER_LABEL", "\"Phone GPU driver (Mali, on-device)\"")
-            buildConfigField("String", "DRIVER_ID", "\"deckerd\"")
+            buildConfigField("String", "DRIVER_ID", "\"deckard\"")
         }
         create("garden") {
             dimension = "driver"

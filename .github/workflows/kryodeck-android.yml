@@ -49,16 +49,16 @@ jobs:
           echo "$KEYSTORE_B64" | base64 -d > kryodeck.keystore
           echo "Signing key written."
 
-      - name: Build signed release APKs (DECKERD phone/Mali driver, Garden handheld driver)
+      - name: Build signed release APKs (DECKARD phone/Mali driver, Garden handheld driver)
         env:
           KRYODECK_VERSION_CODE: ${{ github.run_number }}
           KRYODECK_STORE_PASSWORD: ${{ secrets.KRYODECK_KEYSTORE_PASSWORD }}
-        run: gradle assembleDeckerdRelease assembleGardenRelease --no-daemon
+        run: gradle assembleDeckardRelease assembleGardenRelease --no-daemon
 
       - name: Collect the APKs
         run: |
           mkdir -p out
-          cp app/build/outputs/apk/deckerd/release/app-deckerd-release.apk out/kryodeck.apk
+          cp app/build/outputs/apk/deckard/release/app-deckard-release.apk out/kryodeck.apk
           cp app/build/outputs/apk/garden/release/app-garden-release.apk out/kryodeck-Garden.apk
           ls -la out
 
@@ -78,7 +78,7 @@ jobs:
             echo
             echo "Kryodeck 0.1 beta build ${{ github.run_number }}, built from main."
             echo "Phone build codenames, one per driver set:"
-            echo "- kryodeck.apk = DECKERD (Phone GPU driver: Mali, on-device)"
+            echo "- kryodeck.apk = DECKARD (Phone GPU driver: Mali, on-device)"
             echo "- kryodeck-Garden.apk = Garden (Handheld driver for other handhelds)"
             echo "Installed copies offer the update for their own codename in Settings or with the Update button."
             echo

@@ -19,8 +19,8 @@ import java.net.URL
 /**
  * Updates come from the "kryodeck-beta" release on this fork's GitHub page.
  * The release body holds "versionCode=N". The release carries two APKs:
- * kryodeck.apk (DECKERD) and kryodeck-Garden.apk (Garden). A build only
- * offers its own codename: DECKERD updates from kryodeck.apk, Garden from
+ * kryodeck.apk (DECKARD) and kryodeck-Garden.apk (Garden). A build only
+ * offers its own codename: DECKARD updates from kryodeck.apk, Garden from
  * kryodeck-Garden.apk. Both can install over the standard build (same app
  * id, same signing key, data stays), but not over each other.
  * Android always asks the user to confirm the install; an app without root
@@ -69,7 +69,7 @@ object Updater {
             if (vc <= installed) return@withContext null
 
             val assets = json.optJSONArray("assets") ?: return@withContext null
-            val wanted = if (BuildConfig.DRIVER_ID == "deckerd") "kryodeck.apk" else "kryodeck-Garden.apk"
+            val wanted = if (BuildConfig.DRIVER_ID == "deckard") "kryodeck.apk" else "kryodeck-Garden.apk"
             var url: String? = null
             for (i in 0 until assets.length()) {
                 val a = assets.getJSONObject(i)

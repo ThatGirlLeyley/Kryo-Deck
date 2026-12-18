@@ -46,7 +46,7 @@ uses safe, public Android features only.
 What it does now (v0.1, skeleton):
 
 - **First-run setup:** detects your device and asks you to confirm or pick from
-  a list. DECKERD only lists phones (Google Pixel 8a, Ulefone Armor 28 Ultra,
+  a list. DECKARD only lists phones (Google Pixel 8a, Ulefone Armor 28 Ultra,
   generic ARM phone); Garden only lists handhelds (AYN Thor, Thor Pro, Thor
   Max, Odin, Retroid Pocket). Other / not listed is in both. Then asks how you
   use it: touchscreen, controller, or both.
@@ -56,16 +56,17 @@ What it does now (v0.1, skeleton):
   choice. In "Both" mode it follows what is connected.
 - **Tested status:** a device says "Tested on ..." only after Kryodeck ran on
   it and worked. Otherwise it says "Not tested yet". Google Pixel 8a is tested.
-- **Build codenames (phone builds, one per driver set):** **DECKERD** = the
+- **Build codenames (phone builds, one per driver set):** **DECKARD** = the
   on-device GPU driver for phone hardware; its main branch is Mali, and other
-  phone GPU branches (for example Apple) will sit under DECKERD too
+  phone GPU branches (for example Apple) will sit under DECKARD too
   (`kryodeck.apk`). **Garden** = the handheld-based driver for other handhelds
   (`kryodeck-Garden.apk`). Settings shows the codename and driver. A build
-  only updates its own codename: DECKERD updates from `kryodeck.apk`, Garden
-  from `kryodeck-Garden.apk`. DECKERD can install over the standard build and
+  only updates its own codename: DECKARD updates from `kryodeck.apk`, Garden
+  from `kryodeck-Garden.apk`. DECKARD can install over the standard build and
   Garden can install over the standard build (same app id and signing key, so
-  data stays), but DECKERD and Garden do not install over each other. The
+  data stays), but DECKARD and Garden do not install over each other. The
   drivers themselves are not wired in yet; these are build labels.
+  Easter egg: DECKARD is named after Deckard "The Machine" Voltair in Dead as Disco.
 - **Store:** opens kryo.to in a web view inside the app. Web pages stay in
   the app; other links (mailto:, intent:) go to the system.
 - **Player interface:** the Games tab calls only `canPlay`, `play` and `stop`
@@ -114,6 +115,38 @@ What it does now (v0.1, skeleton):
 Per-game presets are planned. GameNative is not part of Kryodeck
 yet; it comes later as a plugin. Kryodeck never changes GameNative settings or
 uses root-only features like swap or CPU governor.
+
+### Graphics driver design
+
+Frost needs a Vulkan driver, because DXVK turns Direct3D calls into Vulkan calls.
+The plan splits this into two layers.
+
+1. **Kryodeck driver layer (our own code, written from scratch).** This is the
+   `Phone driver` in Frost: a small Vulkan loader and router that picks the
+   driver, sets the options Frost needs, handles known GPU quirks, and passes
+   DXVK's calls on. It also holds the driver switcher, per-game driver choice
+   and launch glue. We own this code and size it for Kryodeck only.
+2. **Hardware Vulkan driver underneath.** This is the hard part: shader
+   compiler, memory and command handling for one GPU family. It is closed
+   for Mali, Adreno and Xclipse, so it cannot be rebuilt from scratch.
+   Frost either calls the phone's built-in driver or uses one of our forks
+   of open-source drivers, tuned for Kryodeck.
+
+Driver plan, by order:
+
+- **Phone driver** (DECKARD, Mali first): our loader calling the phone's own
+  Vulkan driver. One path for any Android GPU, but tuned and tested on Mali
+  (Pixel 8a, Ulefone Armor 28 Ultra).
+- **Garden** (Garden build, handhelds): phone driver path for AYN Thor and
+  other handhelds, after a handheld is available to test.
+- **Garden Radish**: our fork of Mesa Turnip (MIT), a Vulkan driver for
+  Qualcomm Adreno. Tuned for Kryodeck and used on Snapdragon phones and
+  handhelds. Waits for a Snapdragon test device. Easter egg: the name comes
+  from the game Turnip Boy Commits Tax Evasion.
+- **Later, if needed:** a fork of Mesa PanVK (MIT) for open-source Mali
+  Vulkan, or the phone driver on Samsung Xclipse (AMD-based) and other
+  phones. Built-in vendor drivers cannot be forked; open drivers can. Each
+  fork keeps its upstream licence and notice.
 
 ### Build the APK
 

@@ -5,7 +5,7 @@ import android.hardware.display.DisplayManager
 import android.os.Build
 import android.view.InputDevice
 
-/** Phone or handheld: DECKERD only lists phones, Garden only lists handhelds. */
+/** Phone or handheld: DECKARD only lists phones, Garden only lists handhelds. */
 enum class DeviceClass { PHONE, HANDHELD, OTHER }
 
 data class DeviceProfile(
@@ -33,7 +33,7 @@ object Devices {
     /** True for the Garden build, which is for handhelds only. */
     private val isGarden: Boolean = BuildConfig.DRIVER_ID == "garden"
 
-    /** Device list for this build: phones for DECKERD, handhelds for Garden, plus Other. */
+    /** Device list for this build: phones for DECKARD, handhelds for Garden, plus Other. */
     val profiles: List<DeviceProfile> = (if (isGarden) handhelds else phones) + other
 
     /** Fallback profile for this build when nothing else fits. */

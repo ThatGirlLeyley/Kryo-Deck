@@ -30,7 +30,7 @@ Newest first. This file also appears at the bottom of each beta release on GitHu
 - Test SNOW shows the phone page size.
 
 ## Build 52
-- DECKERD lists phones only. Garden lists handhelds only.
+- DECKARD lists phones only. Garden lists handhelds only.
 - Device detection and saved device choices stay inside the same build.
 
 ## Build 51

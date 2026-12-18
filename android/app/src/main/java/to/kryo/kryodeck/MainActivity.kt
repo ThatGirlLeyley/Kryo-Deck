@@ -336,8 +336,8 @@ fun MainScreen(
     val installUpdate: () -> Unit = {
         update?.let { found ->
             scope.launch {
-                // Only this build's own codename: DECKERD updates over the standard
-                // build or DECKERD, Garden over the standard build or Garden.
+                // Only this build's own codename: DECKARD updates over the standard
+                // build or DECKARD, Garden over the standard build or Garden.
                 updateMsg = "Downloading build ${found.versionCode} (${BuildConfig.DRIVER_CODENAME})..."
                 updateMsg = Updater.downloadAndInstall(ctx, found)
             }
