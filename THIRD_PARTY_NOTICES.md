@@ -28,8 +28,10 @@ carry it.
 
 The Kryodeck Android app carries Box64 v0.4.4 by Sebastien Chevalier (ptitSeb)
 and contributors, licensed under the MIT License. It runs x86_64 programs on
-ARM64. It is built from the upstream source with two small Android/bionic
-patches (see `android/box64/`).
+ARM64. It is built from the upstream source with small Android/bionic
+patches (see `android/box64/`), including the glibc-only libc functions that
+bionic lacks (__errno_location, __assert_fail, __ctype_*_loc, __res_init and
+friends) for glibc-built Wine libraries.
 
 - Source: https://github.com/ptitSeb/box64 (tag `v0.4.4`)
 - License: `android/third_party/box64/LICENSE` (MIT)

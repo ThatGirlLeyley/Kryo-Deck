@@ -144,3 +144,207 @@ index 47f4c0d..1296534 100644
  wrappedanl:
  wrappedatk:
  - vFp:
+diff --git a/src/wrapped/wrappedlibc.c b/src/wrapped/wrappedlibc.c
+index c995a0c..6646f16 100644
+--- a/src/wrapped/wrappedlibc.c
++++ b/src/wrapped/wrappedlibc.c
+@@ -3455,8 +3455,109 @@ void InitCpuModel()
+ #endif
+ 
+ #ifdef ANDROID
++// Android bionic has no glibc forms of these functions, but glibc-built
++// x86_64 programs (Wine's ntdll.so and wineserver, for example) need them.
++extern void __assert2(const char* file, int line, const char* function, const char* failed_expression);
++extern int* __get_h_errno(void);
++extern int res_init(void);
++
++EXPORT void* my___errno_location(x64emu_t* emu)
++{
++    (void)emu;
++    return &errno;   // bionic: errno is (*__errno())
++}
++
++EXPORT void my___assert_fail(x64emu_t* emu, const char* assertion, const char* file, unsigned int line, const char* function)
++{
++    (void)emu;
++    __assert2(file, (int)line, function ? function : "", assertion);
++    abort();
++}
++
++EXPORT void* my___h_errno_location(x64emu_t* emu)
++{
++    (void)emu;
++    return __get_h_errno();
++}
++
++EXPORT int my___res_init(x64emu_t* emu)
++{
++    (void)emu;
++    return res_init();
++}
++
++// bionic does not expose its resolver state; give a zeroed block so dnsapi.so loads.
++static unsigned char k_res_state[1024];
++EXPORT void* my___res_state(x64emu_t* emu)
++{
++    (void)emu;
++    return k_res_state;
++}
++
++// glibc-layout ctype tables (bionic has no __ctype_b_loc, __ctype_tolower_loc, __ctype_toupper_loc).
++#define K_CTYPE_N 384
++#define K_CTYPE_OFF 128
++static unsigned short k_ctype_b[K_CTYPE_N];
++static int32_t k_ctype_tolower[K_CTYPE_N];
++static int32_t k_ctype_toupper[K_CTYPE_N];
++static int k_ctype_ready = 0;
++static void k_ctype_setup(void)
++{
++    if(k_ctype_ready)
++        return;
++    for(int c=-128; c<256; ++c) {
++        int i = c + K_CTYPE_OFF;
++        unsigned short bits = 0;
++        int32_t lo = c, up = c;
++        if(c>=0) {
++            if(isupper(c)) bits |= 0x0100;
++            if(islower(c)) bits |= 0x0200;
++            if(isalpha(c)) bits |= 0x0400;
++            if(isdigit(c)) bits |= 0x0800;
++            if(isxdigit(c)) bits |= 0x1000;
++            if(isspace(c)) bits |= 0x2000;
++            if(isprint(c)) bits |= 0x4000;
++            if(isgraph(c)) bits |= 0x8000;
++            if(isblank(c)) bits |= 0x0001;
++            if(iscntrl(c)) bits |= 0x0002;
++            if(ispunct(c)) bits |= 0x0004;
++            if(isalnum(c)) bits |= 0x0008;
++            lo = tolower(c);
++            up = toupper(c);
++        }
++        k_ctype_b[i] = bits;
++        k_ctype_tolower[i] = lo;
++        k_ctype_toupper[i] = up;
++    }
++    k_ctype_ready = 1;
++}
++EXPORT void* my___ctype_b_loc(x64emu_t* emu)
++{
++    (void)emu;
++    static const unsigned short* p;
++    k_ctype_setup();
++    p = k_ctype_b + K_CTYPE_OFF;
++    return &p;
++}
++EXPORT void* my___ctype_tolower_loc(x64emu_t* emu)
++{
++    (void)emu;
++    static const int32_t* p;
++    k_ctype_setup();
++    p = k_ctype_tolower + K_CTYPE_OFF;
++    return &p;
++}
++EXPORT void* my___ctype_toupper_loc(x64emu_t* emu)
++{
++    (void)emu;
++    static const int32_t* p;
++    k_ctype_setup();
++    p = k_ctype_toupper + K_CTYPE_OFF;
++    return &p;
++}
+ void ctSetup()
+ {
++    k_ctype_setup();
+ }
+ #else
+ EXPORT const unsigned short int *my___ctype_b;
+diff --git a/src/wrapped/wrappedlibc_private.h b/src/wrapped/wrappedlibc_private.h
+index c147d76..65d67fd 100644
+--- a/src/wrapped/wrappedlibc_private.h
++++ b/src/wrapped/wrappedlibc_private.h
+@@ -53,7 +53,11 @@ GOM(__asprintf, iFEppV)
+ GOWM(asprintf, iFEppV)
+ GOM(__asprintf_chk, iFEpipV)
+ GO(__assert, vFppi)
++#ifdef ANDROID
++GOM(__assert_fail, vFEppup)
++#else
+ GO(__assert_fail, vFppup)
++#endif
+ GO(__assert_perror_fail, vFipup)
+ GOM(atexit, iFEp)
+ GO(atof, dFp)
+@@ -196,13 +200,25 @@ DATA(_ctype_, 8)
+ #else
+ DATA(__ctype_b, 8)
+ #endif
++#ifdef ANDROID
++GOM(__ctype_b_loc, pFEv)
++#else
+ GO(__ctype_b_loc, pFv)
++#endif
+ GO(__ctype_get_mb_cur_max, LFv)
+ //GO(__ctype_init, 
+ DATAM(__ctype_tolower, 8)
++#ifdef ANDROID
++GOM(__ctype_tolower_loc, pFEv)
++#else
+ GO(__ctype_tolower_loc, pFv)
++#endif
+ DATAM(__ctype_toupper, 8)
++#ifdef ANDROID
++GOM(__ctype_toupper_loc, pFEv)
++#else
+ GO(__ctype_toupper_loc, pFv)
++#endif
+ //DATAB(__curbrk, 
+ GO(cuserid, pFp)
+ GOM(__cxa_atexit, iFEppp)
+@@ -315,7 +331,11 @@ GO(erand48, dFp)
+ GOW(erand48_r, iFppp)
+ GOM(err, vFEipV)
+ //DATAB(errno, 
++#ifdef ANDROID
++GOM(__errno_location, pFEv)
++#else
+ GO(__errno_location, pFv)
++#endif
+ GOWM(error, vFEiipV)
+ GOWM(error_at_line, vFEiipupV)
+ //DATAB(error_message_count, 4)
+@@ -775,7 +795,11 @@ GOW(hdestroy, vFv)
+ GOW(hdestroy_r, vFp)
+ //DATA(h_errlist, 
+ //DATAB(__h_errno, 
++#ifdef ANDROID
++GOM(__h_errno_location, pFEv)
++#else
+ GO(__h_errno_location, pFv)
++#endif
+ GO(herror, vFp)
+ #ifdef STATICBUILD
+ //GO(host2netname, 
+@@ -1691,7 +1715,11 @@ GOW(re_set_registers, vFppupp)
+ GOW(re_set_syntax, LFL)
+ //DATAB(_res_hconf, 
+ GO(__res_iclose, vFpi)
++#ifdef ANDROID
++GOM(__res_init, iFEv)
++#else
+ GO(__res_init, iFv)
++#endif
+ GO(__res_nclose, vFp)
+ GO(__res_ninit, iFp)
+ GO(res_nsearch, iFppiipi)
+@@ -1705,7 +1733,11 @@ GO(res_nsearch, iFppiipi)
+ #else
+ GO(__res_randomid, uFv)
+ #endif
++#ifdef ANDROID
++GOM(__res_state, pFEv)
++#else
+ GO(__res_state, pFv)
++#endif
+ //DATAB(re_syntax_options, 8)
+ GOW(revoke, iFp)
+ GO(rewind, vFS)

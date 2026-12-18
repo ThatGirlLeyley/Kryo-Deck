@@ -9,7 +9,7 @@ WORK="${WORK:-/tmp/box64-android-build}"
 VERSION=v0.4.4
 rm -rf "$WORK" && mkdir -p "$WORK" && cd "$WORK"
 git clone --depth 1 --branch "$VERSION" https://github.com/ptitSeb/box64.git src
-# Two small Android/bionic patches (see box64/android.patch):
+# Small Android/bionic patches (see box64/android.patch):
 #  1. threads.c: bionic has no pthread_*inheritsched / pthread_mutexattr_*protocol, so use the same
 #     no-op path upstream uses for Termux, also when ANDROID is set.
 #  2. steam.c: bionic has no glob.h; the Steam folder symlink helper is skipped on Android.
@@ -17,6 +17,9 @@ git clone --depth 1 --branch "$VERSION" https://github.com/ptitSeb/box64.git src
 #     and return -ENOSYS so guest syscalls Box64 forwards (rseq, close_range, ...) do not crash.
 #  4. emu/entrypoint.c: the Android build only provided the bionic-style __libc_init. Also
 #     provide my___libc_start_main so glibc-linked x86_64 programs can start with wrapped libc.
+#  5. wrappedlibc: bionic lacks glibc's __errno_location, __assert_fail, __ctype_*_loc,
+#     __h_errno_location, __res_init and __res_state. Add my_ versions (ctype tables built
+#     with bionic's ctype functions) so glibc-built Wine libraries load on Android.
 # The android-28 target is needed for posix_spawn in bionic (Box64.runTest checks API >= 28).
 patch -p1 -d src < "$HERE/android.patch"
 mkdir build && cd build
