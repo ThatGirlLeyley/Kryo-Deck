@@ -62,6 +62,16 @@ fun InstallBrowserDialog(
         }
     }
 
+    // Ad links (market://, intent://, ...) must not leave the app.
+    fun isWebUrl(url: String): Boolean {
+        return try {
+            val p = URL(url).protocol
+            p == "http" || p == "https"
+        } catch (e: Exception) {
+            false
+        }
+    }
+
     val web = remember {
         WebView(ctx).apply {
             settings.javaScriptEnabled = true
@@ -78,20 +88,26 @@ fun InstallBrowserDialog(
                         onLink(u)
                         return true
                     }
-                    return false
+                    return !isWebUrl(u)
                 }
 
                 @Deprecated("Deprecated in Java")
                 override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
-                    if (url != null && isFileLink(url)) {
+                    if (url == null) return false
+                    if (isFileLink(url)) {
                         onLink(url)
                         return true
                     }
-                    return false
+                    return !isWebUrl(url)
                 }
 
                 override fun onPageFinished(view: WebView?, url: String?) {
-                    status = "Tap Download on the kryo.to page. Kryodeck then downloads and installs the game."
+                    val host = try { URL(url ?: "").host } catch (e: Exception) { "" }
+                    status = if (host == "kryo.to" || host.endsWith(".kryo.to")) {
+                        "Tap Download. kryo.to's first click may open an ad: close the ad (Back), then tap Download again."
+                    } else {
+                        "This is an ad or another page. Press Back to return to the kryo.to game page."
+                    }
                 }
             }
             setDownloadListener { url, _, _, _, _ ->
@@ -109,12 +125,21 @@ fun InstallBrowserDialog(
         }
     }
 
-    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    Dialog(
+        // Back goes back in the page first (for example, from an ad), and
+        // only closes this window when there is no page left to go back to.
+        onDismissRequest = {
+            val canGoBack = try { web.canGoBack() } catch (e: Exception) { false }
+            if (canGoBack) web.goBack() else onClose()
+        },
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxSize().padding(12.dp)) {
                 Text("Download $title", fontWeight = FontWeight.Bold, fontSize = 17.sp)
                 Text(
                     "kryo.to wants a browser check for this download. Tap Download on the page below. " +
+                        "kryo.to's first click opens an ad: close the ad (Back) and tap Download again. " +
                         "When the file starts, Kryodeck downloads it, checks it and installs it.",
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,

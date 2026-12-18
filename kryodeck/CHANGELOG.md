@@ -2,6 +2,12 @@
 
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
+## Build 76
+- Fixed the download page closing when you close kryo.to's ad. kryo.to shows one ad on the first click of Download; Back now goes back in the page (from the ad to the game page) instead of closing the download window. Tap Download again after you close the ad.
+- The page now says what to do: close the ad with Back, then tap Download again. A page that is not kryo.to says "Press Back to return to the kryo.to game page".
+- Ad links that try to open another app (Play Store and similar) are blocked, so the download window stays open.
+- Closing the download window with Close now says the install was cancelled, instead of returning with no message.
+
 ## Build 75
 - Fixed the install error "kryo.to asked for a browser check this app cannot pass". When kryo.to wants Cloudflare's Turnstile check before it makes a download link, Install now opens kryo.to's game page in a WebView with your account cookie. Tap Download on the page; Kryodeck takes the link the page starts, then downloads, checks and unpacks the game as before.
 - A failed browser check no longer stops the install with an error. A check that means the sign-in expired still says to sign in again.

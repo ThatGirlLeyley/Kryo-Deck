@@ -179,6 +179,7 @@ fun GamesScreen(ctx: Context) {
             onClose = {
                 webGame = null
                 webPage = ""
+                installMsg = "Install of ${wg.title} was cancelled."
             },
         )
     }
