@@ -2,6 +2,9 @@
 
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
+## Build 88
+- Download window: the system Back gesture no longer closes the window and cancels the install. Back goes to the earlier page if there is one. With no earlier page, it shows a hint instead: close the ad on the page, or tap Close at the top to cancel.
+
 ## Build 87
 - Fixed the blurred download page: tapping Download on kryo.to shows an ad overlay inside the page. Blocking the ad's page files left the overlay's blur on screen with no way to close it. The blocker now only blocks a whole ad page (main page on a blocked host); page files load so the overlay works.
 - When the window leaves kryo.to for an ad page, it now loads the game page fresh (not Back), so no blur or modal is left behind.

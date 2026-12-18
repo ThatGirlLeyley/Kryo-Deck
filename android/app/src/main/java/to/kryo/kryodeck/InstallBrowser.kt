@@ -200,11 +200,15 @@ fun InstallBrowserDialog(
     }
 
     Dialog(
-        // Back goes back in the page first (for example, from an ad), and
-        // only closes this window when there is no page left to go back to.
+        // Back goes back in the page if there is an earlier page. It never
+        // closes this window, so a Back tap cannot cancel the install by mistake.
         onDismissRequest = {
             val canGoBack = try { web.canGoBack() } catch (e: Exception) { false }
-            if (canGoBack) web.goBack() else onClose()
+            if (canGoBack) {
+                web.goBack()
+            } else {
+                status = "No earlier page to go back to. Close the ad on the page, or tap Close at the top to cancel."
+            }
         },
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
