@@ -62,7 +62,14 @@ uses root-only features like swap or CPU governor.
 ### Build the APK
 
 Run the **Kryodeck Android APK** workflow from the Actions tab, or push a change
-under `android/`. Download the `kryodeck-debug-apk` artifact from the run.
+under `android/`. Download the `kryodeck-apk` artifact from the run.
+
+The workflow also publishes the APK as the **kryodeck-beta** GitHub release.
+An installed Kryodeck checks that release on start and shows an **Update now**
+button in Settings. Android asks you to confirm each install; a no-root app
+cannot install silently. Every build uses the same signing key
+(`android/kryodeck.keystore`), so updates install over the old copy without
+uninstalling it.
 
 Locally, with Android SDK and Java 17:
 

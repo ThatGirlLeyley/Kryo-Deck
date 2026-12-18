@@ -12,13 +12,30 @@ android {
         applicationId = "to.kryo.kryodeck"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
+        // CI passes the workflow run number, so every build is newer than the last.
+        versionCode = System.getenv("KRYODECK_VERSION_CODE")?.toIntOrNull() ?: 1
         versionName = "0.1.0"
+    }
+
+    // One fixed key for every build (android/kryodeck.keystore, password "kryodeck").
+    // Android only installs an update over an app with the same key, so this must
+    // stay the same across builds.
+    signingConfigs {
+        create("kryo") {
+            storeFile = file("../kryodeck.keystore")
+            storePassword = "kryodeck"
+            keyAlias = "kryodeck"
+            keyPassword = "kryodeck"
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.get("kryo")
+        }
+        debug {
+            signingConfig = signingConfigs.get("kryo")
         }
     }
 

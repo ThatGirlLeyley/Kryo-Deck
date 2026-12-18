@@ -1,6 +1,7 @@
-# Builds the Kryodeck Android debug APK (the plain, no-root companion app in android/).
-# Run from the Actions tab ("Run workflow") or push changes under android/.
-# Output: kryodeck-debug.apk
+# Builds the Kryodeck Android APK (plain, no-root companion app in android/),
+# then publishes it as the "kryodeck-beta" GitHub release. The installed app
+# checks that release and offers the update. Run from the Actions tab or push
+# a change under android/.
 name: Kryodeck Android APK
 
 on:
@@ -12,7 +13,7 @@ on:
       - '.github/workflows/kryodeck-android.yml'
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -33,16 +34,32 @@ jobs:
         with:
           gradle-version: 8.11.1
 
-      - name: Build debug APK
-        run: gradle assembleDebug --no-daemon
+      - name: Build signed release APK
+        env:
+          KRYODECK_VERSION_CODE: ${{ github.run_number }}
+        run: gradle assembleRelease --no-daemon
 
       - name: Collect the APK
         run: |
           mkdir -p out
-          cp app/build/outputs/apk/debug/app-debug.apk out/kryodeck-debug.apk
+          cp app/build/outputs/apk/release/app-release.apk out/kryodeck.apk
           ls -la out
 
       - uses: actions/upload-artifact@v4
         with:
-          name: kryodeck-debug-apk
-          path: android/out/kryodeck-debug.apk
+          name: kryodeck-apk
+          path: android/out/kryodeck.apk
+
+      - name: Publish the beta release
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release delete kryodeck-beta --yes --cleanup-tag 2>/dev/null || true
+          gh release create kryodeck-beta android/out/kryodeck.apk \
+            --prerelease \
+            --title "Kryodeck beta (build ${{ github.run_number }})" \
+            --notes "versionCode=${{ github.run_number }}
+
+          Kryodeck 0.1 beta build ${{ github.run_number }}, built from main.
+          Installed copies offer this update in Settings or with the Update button."

@@ -39,6 +39,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,6 +51,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -252,6 +254,27 @@ fun MainScreen(
     val ctx = LocalContext.current
     val device = Devices.byId(deviceId)
     var tab by remember { mutableStateOf(0) }
+    val scope = rememberCoroutineScope()
+    var update by remember { mutableStateOf<Updater.Info?>(null) }
+    var updateMsg by remember { mutableStateOf<String?>(null) }
+    val buildNumber = remember { Updater.installedVersionCode(ctx) }
+    LaunchedEffect(Unit) { update = Updater.check(ctx) }
+    val checkUpdate: () -> Unit = {
+        scope.launch {
+            updateMsg = "Checking..."
+            val found = Updater.check(ctx)
+            update = found
+            updateMsg = if (found != null) "New build ${found.versionCode} is ready." else "Kryodeck is up to date."
+        }
+    }
+    val installUpdate: () -> Unit = {
+        update?.let { found ->
+            scope.launch {
+                updateMsg = "Downloading build ${found.versionCode}..."
+                updateMsg = Updater.downloadAndInstall(ctx, found)
+            }
+        }
+    }
     val useController = inputMode == InputMode.CONTROLLER || controllerOn
     val tabs = listOf("Stats", "Cleanup", "Games", "Settings")
 
@@ -260,6 +283,25 @@ fun MainScreen(
             KryoBrand(subtitle = device.name.uppercase())
         }
         HorizontalDivider()
+
+        if (update != null) {
+            Card(
+                Modifier.fillMaxWidth().padding(12.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("New build ${update!!.versionCode}", fontWeight = FontWeight.Bold)
+                        Text(updateMsg ?: "Ready to update", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Button(onClick = installUpdate) { Text("Update now") }
+                }
+            }
+        }
 
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when (tab) {
@@ -276,6 +318,11 @@ fun MainScreen(
                     device = device,
                     inputMode = inputMode,
                     controllerOn = controllerOn,
+                    buildNumber = buildNumber,
+                    update = update,
+                    updateMsg = updateMsg,
+                    onCheck = checkUpdate,
+                    onInstall = installUpdate,
                     onInput = onInput,
                     onPickDevice = { onDevice(it.id) },
                 )
@@ -345,6 +392,11 @@ fun SettingsScreen(
     device: DeviceProfile,
     inputMode: InputMode,
     controllerOn: Boolean,
+    buildNumber: Int,
+    update: Updater.Info?,
+    updateMsg: String?,
+    onCheck: () -> Unit,
+    onInstall: () -> Unit,
     onInput: (InputMode) -> Unit,
     onPickDevice: (DeviceProfile) -> Unit,
 ) {
@@ -384,7 +436,22 @@ fun SettingsScreen(
         Spacer(Modifier.height(20.dp))
         HorizontalDivider()
         Spacer(Modifier.height(12.dp))
-        Text("Kryodeck 0.1 beta", fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+        Text("Updates", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        Text("Updates come from this fork's GitHub releases. Android asks you to confirm each install.")
+        if (updateMsg != null) {
+            Text(updateMsg, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Spacer(Modifier.height(6.dp))
+        if (update != null) {
+            Button(onClick = onInstall) { Text("Update to build ${update.versionCode}") }
+        } else {
+            OutlinedButton(onClick = onCheck) { Text("Check for updates") }
+        }
+
+        Spacer(Modifier.height(20.dp))
+        HorizontalDivider()
+        Spacer(Modifier.height(12.dp))
+        Text("Kryodeck 0.1 beta (build $buildNumber)", fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
         Text(
             "Based on Kryoto Desktop 0.4.2",
             fontFamily = FontFamily.Monospace,
