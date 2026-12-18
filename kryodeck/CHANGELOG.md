@@ -2,6 +2,10 @@
 
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
+## Build 83
+- The ad blocker in the download window is now **on by default**. It worked in phone testing: the ad stayed away and the download still started.
+- Settings text for the switch now says it is on by default, and that you can turn it off if a download stops working. If you already turned the switch off, your choice is kept.
+
 ## Build 82
 - Added a **Cleaner** tab (the cleanup screen was built but had no tab). It sits between Games and Settings.
 - Cleaner history now counts as freed space only the items that were fully deleted. A failed delete no longer adds its size to "freed".

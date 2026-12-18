@@ -684,7 +684,7 @@ fun SettingsScreen(
         }
         Text(
             "Blocks known third-party ad sites in the kryo.to download window. kryo.to and " +
-                "Cloudflare's check stay allowed. Off by default until it is tested on the phone.",
+                "Cloudflare's check stay allowed. On by default. Turn it off here if a download stops working.",
             fontSize = 12.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

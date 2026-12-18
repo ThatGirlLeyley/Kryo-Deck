@@ -11,7 +11,7 @@ import java.net.URL
  * (challenges.cloudflare.com) are never blocked, so the check and the
  * download still work.
  *
- * Off by default until it is tested on the phone. Settings has the switch.
+ * On by default. Settings has a switch to turn it off.
  */
 object AdBlock {
     private const val PREFS = "kryodeck"
@@ -54,7 +54,7 @@ object AdBlock {
     )
 
     fun isEnabled(ctx: Context): Boolean =
-        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_ENABLED, false)
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_ENABLED, true)
 
     fun setEnabled(ctx: Context, on: Boolean) {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_ENABLED, on).apply()
