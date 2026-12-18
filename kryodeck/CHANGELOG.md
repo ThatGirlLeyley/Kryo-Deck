@@ -2,6 +2,9 @@
 
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
+## Build 68
+- Test SNOW with Debug log On now also runs a wineserver probe before the normal run. It copies the extracted `wineserver`, then patches it to skip one call at a time in `init_first_thread`: `sched_getaffinity`, `sched_setaffinity`, or `set_thread_base_priority`. It runs the SNOW test with each patched server and prints if that variant still crashes. The clean `wineserver` is restored and used for the normal test run. The probe only runs with Debug log On.
+
 ## Build 67
 - Box64 updated from v0.4.5-2 to upstream main commit 14bc474 (18 Dec 2026). It brings the ARM64 code-cache fixes made since v0.4.5-2, including REP STOS, flag recovery on signals, and x87/SSE fixes.
 - Test SNOW with Debug log On runs with Box64's normal code cache again, and turns on Box64 crash details (BOX64_SHOWBT, BOX64_SHOWSEGV) so a crash prints where it happened.

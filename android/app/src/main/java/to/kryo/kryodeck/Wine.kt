@@ -214,6 +214,154 @@ object Wine {
         }
     }
 
+    private class SnowRun(val exit: Int, val ok: Boolean, val timedOut: Boolean, val crashed: Boolean, val text: String)
+
+    private fun snowEnv(ctx: Context, debug: Boolean): Map<String, String> {
+        val home = rootDir(ctx)
+        val prefix = prefixDir(ctx)
+        val env = HashMap(System.getenv())
+        env["HOME"] = home.absolutePath
+        env["TMPDIR"] = home.absolutePath
+        env["WINEPREFIX"] = prefix.absolutePath
+        env["WINEDEBUG"] = if (debug) "err+fixme+server+process+module" else "-all"
+        env["WINEDLLOVERRIDES"] = "winemenubuilder.exe=d;mscoree,mshtml="
+        env["BOX64_LOG"] = if (debug) "1" else "0"
+        env["BOX64_NOBANNER"] = "1"
+        if (debug) {
+            // Ask Box64 to print details if a native signal (for example SIGSEGV) happens.
+            env["BOX64_SHOWBT"] = "1"
+            env["BOX64_SHOWSEGV"] = "1"
+        }
+        // Wine lives in <wine>/lib/wine/{x86_64-unix,x86_64-windows}.
+        env["WINEDLLPATH"] = File(wineDir(ctx), "lib/wine").absolutePath
+        // Box64 has no wrapped libgcc_s, but Wine's ntdll.so needs
+        // libgcc_s.so.1. Box64 takes the x86_64 one from our x64 lib
+        // folder, so it must be in BOX64_LD_LIBRARY_PATH.
+        env["BOX64_LD_LIBRARY_PATH"] = libDir(ctx).absolutePath
+        return env
+    }
+
+    private fun runSnowOnce(
+        lib: File,
+        wine: File,
+        exe: File,
+        prefix: File,
+        home: File,
+        env: Map<String, String>,
+        timeoutSec: Long,
+        maxChars: Int,
+        stopOnSignal: Boolean = false,
+    ): SnowRun {
+        killStaleWine()
+        val pb = ProcessBuilder(lib.absolutePath, wine.absolutePath, exe.absolutePath)
+        pb.directory(prefix)
+        pb.redirectErrorStream(true)
+        pb.environment().putAll(env)
+        val p = pb.start()
+        val out = StringBuilder()
+        val okSeen = java.util.concurrent.atomic.AtomicBoolean(false)
+        val crashed = java.util.concurrent.atomic.AtomicBoolean(false)
+        val reader = Thread {
+            try {
+                p.inputStream.bufferedReader().use { r ->
+                    var line = r.readLine()
+                    while (line != null) {
+                        if (line.contains(SNOW_OK_MARK)) okSeen.set(true)
+                        if (stopOnSignal && line.contains("Signal 11") && crashed.compareAndSet(false, true)) {
+                            p.destroyForcibly()
+                        }
+                        if (out.length < maxChars) out.append(line).append('\n')
+                        line = r.readLine()
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+        reader.start()
+        val done = p.waitFor(timeoutSec, TimeUnit.SECONDS)
+        if (!done) {
+            p.destroyForcibly()
+            try { p.waitFor(5, TimeUnit.SECONDS) } catch (_: Exception) {}
+        }
+        reader.join(2000)
+        val text = out.toString().trim()
+        val exit = if (done) p.exitValue() else -1
+        val ok = done && !crashed.get() && exit == 0 && (okSeen.get() || text.contains(SNOW_OK_MARK))
+        return SnowRun(exit, ok, !done, crashed.get(), text)
+    }
+
+    // Debug-only probe: call sites in wineserver's req_init_first_thread.
+    // In snow-wine.zip, file offsets equal virtual addresses for the .text segment.
+    private val PROBE_CALLS = listOf(
+        "skip sched_getaffinity" to 0x6c0a0,
+        "skip sched_setaffinity" to 0x6c270,
+        "skip set_thread_base_priority" to 0x6c149,
+    )
+
+    /**
+     * Debug-only: patches the extracted wineserver to skip one call at a time
+     * in req_init_first_thread, and runs the SNOW test with each patched server.
+     * Restores the clean wineserver before it returns.
+     */
+    private fun runWineserverProbes(ctx: Context, lib: File, exe: File, prefix: File): String {
+        val home = rootDir(ctx)
+        val server = File(wineDir(ctx), "bin/wineserver")
+        if (!server.isFile) return "--- wineserver probe: wineserver is missing ---"
+        val clean = File(server.parentFile, ".wineserver-clean")
+        try {
+            val current = server.readBytes()
+            if (!clean.isFile || !clean.readBytes().contentEquals(current)) clean.writeBytes(current)
+        } catch (e: Exception) {
+            return "--- wineserver probe: could not keep a clean copy: ${e.message ?: e.javaClass.simpleName} ---"
+        }
+        val env = snowEnv(ctx, debug = true)
+        val lines = ArrayList<String>()
+        lines.add("--- wineserver probe: skip one call at a time ---")
+        try {
+            for ((name, offset) in PROBE_CALLS) {
+                try {
+                    clean.copyTo(server, overwrite = true)
+                    server.setReadable(true, false)
+                    server.setExecutable(true, false)
+                    val bytes = clean.readBytes()
+                    if (offset + 5 > bytes.size || bytes[offset] != 0xE8.toByte()) {
+                        lines.add("$name: not patched (no call opcode at 0x${offset.toString(16)})")
+                        continue
+                    }
+                    // 31 c0 = xor eax,eax (report success), then 3 NOPs: skip the 5-byte call.
+                    bytes[offset] = 0x31
+                    bytes[offset + 1] = 0xC0.toByte()
+                    bytes[offset + 2] = 0x90.toByte()
+                    bytes[offset + 3] = 0x90.toByte()
+                    bytes[offset + 4] = 0x90.toByte()
+                    server.writeBytes(bytes)
+                    val r = runSnowOnce(lib, exe, prefix, home, env, 180, 30000, stopOnSignal = true)
+                    val firstCrash = r.text.lines().firstOrNull { it.contains("Signal 11") }?.trim()?.take(160)
+                    val lastWine = r.text.lines().map { it.trim() }
+                        .lastOrNull { it.isNotEmpty() && !it.startsWith("[BOX64]") && !it.startsWith("[") && !it.startsWith("EmulatedBT") && !it.startsWith("RAX=") && !it.startsWith("RBP=") && !it.startsWith("R10=") && !it.startsWith("R15=") && !it.startsWith("b CS=") && !it.startsWith("ES=") && !it.startsWith("b ") }
+                    val state = when {
+                        r.timedOut -> "timed out"
+                        r.crashed -> "SIGSEGV"
+                        else -> "exit ${r.exit}"
+                    }
+                    var line = "$name: $state, ok=${r.ok}"
+                    if (firstCrash != null) line += "\n  first: $firstCrash"
+                    if (!r.crashed && lastWine != null) line += "\n  last: ${lastWine.take(160)}"
+                    lines.add(line)
+                } catch (e: Exception) {
+                    lines.add("$name: error: ${e.message ?: e.javaClass.simpleName}")
+                }
+            }
+        } finally {
+            try {
+                clean.copyTo(server, overwrite = true)
+                server.setReadable(true, false)
+                server.setExecutable(true, false)
+            } catch (_: Exception) {}
+        }
+        lines.add("--- end wineserver probe ---")
+        return lines.joinToString("\n")
+    }
+
     /**
      * Runs the tiny Windows console program through SNOW (Wine) with Box64.
      * Box64 wraps the phone's own C library for Wine (the normal Box64 way);
@@ -249,61 +397,23 @@ object Wine {
         }
         val home = rootDir(ctx)
         return@withContext try {
-            val pb = ProcessBuilder(lib.absolutePath, wine.absolutePath, exe.absolutePath)
-            pb.directory(prefix)
-            pb.redirectErrorStream(true)
-            val env = pb.environment()
-            env["HOME"] = home.absolutePath
-            env["TMPDIR"] = home.absolutePath
-            env["WINEPREFIX"] = prefix.absolutePath
-            env["WINEDEBUG"] = if (debug) "err+fixme+server+process+module" else "-all"
-            env["WINEDLLOVERRIDES"] = "winemenubuilder.exe=d;mscoree,mshtml="
-            env["BOX64_LOG"] = if (debug) "1" else "0"
-            env["BOX64_NOBANNER"] = "1"
-            // Debug log: ask Box64 to print details if a native signal (for example SIGSEGV) happens.
-            if (debug) {
-                env["BOX64_SHOWBT"] = "1"
-                env["BOX64_SHOWSEGV"] = "1"
-            }
-            // Wine lives in <wine>/lib/wine/{x86_64-unix,x86_64-windows}.
-            env["WINEDLLPATH"] = File(wineDir(ctx), "lib/wine").absolutePath
-            // Box64 has no wrapped libgcc_s, but Wine's ntdll.so needs
-            // libgcc_s.so.1. Box64 takes the x86_64 one from our x64 lib
-            // folder, so it must be in BOX64_LD_LIBRARY_PATH.
-            env["BOX64_LD_LIBRARY_PATH"] = libDir(ctx).absolutePath
-            val p = pb.start()
-            val out = StringBuilder()
-            var okSeen = false
-            val reader = Thread {
-                try {
-                    p.inputStream.bufferedReader().use { r ->
-                        var line = r.readLine()
-                        while (line != null) {
-                            if (line.contains(SNOW_OK_MARK)) okSeen = true
-                            if (out.length < 400000) out.append(line).append('\n')
-                            line = r.readLine()
-                        }
-                    }
-                } catch (_: Exception) {}
-            }
-            reader.start()
-            if (!p.waitFor(300, TimeUnit.SECONDS)) {
-                p.destroyForcibly()
-                return@withContext "FAILED: SNOW test timed out after 300 seconds (first start makes the Windows prefix).\n" +
-                    snowShowLines(out.toString().trim(), debug)
-            }
-            reader.join(2000)
-            val text = out.toString().trim()
-            val exit = p.exitValue()
+            // Debug log: run the wineserver call-skip probes first, then the normal run.
+            val probe = if (debug) runWineserverProbes(ctx, lib, exe, prefix) + "\n" else ""
+            val r = runSnowOnce(lib, wine, exe, prefix, home, snowEnv(ctx, debug), 300, 400000)
             val pageSize = try { android.system.Os.sysconf(android.system.OsConstants._SC_PAGESIZE) } catch (_: Exception) { 0L }
-            val ok = exit == 0 && (okSeen || text.contains(SNOW_OK_MARK))
+            if (r.timedOut) {
+                return@withContext "FAILED: SNOW test timed out after 300 seconds (first start makes the Windows prefix).\n" +
+                    probe + snowShowLines(r.text, debug)
+            }
             val header = when {
-                ok -> "OK: SNOW runs a Windows program\npage size: $pageSize\nexit $exit"
-                debug -> "FAILED: SNOW test exited with $exit (page size: $pageSize)"
-                else -> "FAILED: SNOW test exited with $exit (page size: $pageSize)\n" +
+                r.ok -> "OK: SNOW runs a Windows program\npage size: $pageSize\nexit ${r.exit}"
+                debug -> "FAILED: SNOW test exited with ${r.exit} (page size: $pageSize)"
+                else -> "FAILED: SNOW test exited with ${r.exit} (page size: $pageSize)\n" +
                     "Debug log is off. Turn it on below Test SNOW for full logs."
             }
-            "$header\n${snowShowLines(text, debug)}"
+            val body = if (debug) probe + "--- normal run (unpatched wineserver) ---\n" + snowShowLines(r.text, debug)
+                else snowShowLines(r.text, debug)
+            "$header\n$body"
         } catch (e: Exception) {
             "Could not start SNOW: ${e.message ?: e.javaClass.simpleName}"
         }
