@@ -19,9 +19,10 @@ import java.net.URL
 /**
  * Updates come from the "kryodeck-beta" release on this fork's GitHub page.
  * The release body holds "versionCode=N". The release carries two APKs:
- * kryodeck.apk (DECKERD) and kryodeck-Garden.apk (Garden). Any build can
- * install either one over itself (same app id, same signing key), so you
- * can update or switch between DECKERD and Garden.
+ * kryodeck.apk (DECKERD) and kryodeck-Garden.apk (Garden). A build only
+ * offers its own codename: DECKERD updates from kryodeck.apk, Garden from
+ * kryodeck-Garden.apk. Both can install over the standard build (same app
+ * id, same signing key, data stays), but not over each other.
  * Android always asks the user to confirm the install; an app without root
  * cannot install silently. If the prompt cannot be opened, the downloaded APK
  * is handed to the system installer instead, and the reason is kept in lastError.
@@ -29,7 +30,7 @@ import java.net.URL
 object Updater {
     private const val RELEASE = "https://api.github.com/repos/blankedblaze-a11y/Kryo-Deck/releases/tags/kryodeck-beta"
 
-    data class Info(val versionCode: Int, val deckerdUrl: String?, val gardenUrl: String?)
+    data class Info(val versionCode: Int, val apkUrl: String)
 
     /** Last update error, shown in Settings. Cleared when a new update starts. */
     @Volatile
@@ -62,35 +63,26 @@ object Updater {
             val json = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
             val vc = Regex("versionCode=(\\d+)").find(json.optString("body"))
                 ?.groupValues?.get(1)?.toIntOrNull() ?: return@withContext null
+            if (vc <= installedVersionCode(ctx)) return@withContext null
+
             val assets = json.optJSONArray("assets") ?: return@withContext null
-            var deckerd: String? = null
-            var garden: String? = null
+            val wanted = if (BuildConfig.DRIVER_ID == "deckerd") "kryodeck.apk" else "kryodeck-Garden.apk"
+            var url: String? = null
             for (i in 0 until assets.length()) {
                 val a = assets.getJSONObject(i)
-                when (a.optString("name")) {
-                    "kryodeck.apk" -> deckerd = a.optString("browser_download_url")
-                    "kryodeck-Garden.apk" -> garden = a.optString("browser_download_url")
-                }
+                if (a.optString("name") == wanted) url = a.optString("browser_download_url")
             }
-            if (deckerd == null && garden == null) return@withContext null
-            Info(vc, deckerd, garden)
+            url?.let { Info(vc, it) }
         } catch (e: Exception) {
             null
         }
     }
 
-    /** Downloads and starts installing DECKERD ([garden] = false) or Garden ([garden] = true). */
-    suspend fun downloadAndInstall(ctx: Context, info: Info, garden: Boolean): String = withContext(Dispatchers.IO) {
+    suspend fun downloadAndInstall(ctx: Context, info: Info): String = withContext(Dispatchers.IO) {
         lastError = null
-        val url = if (garden) info.gardenUrl else info.deckerdUrl
-        if (url == null) {
-            val msg = "The ${if (garden) "Garden" else "DECKERD"} build is not on the release."
-            lastError = msg
-            return@withContext msg
-        }
         val apk = File(ctx.cacheDir, "kryodeck-update.apk")
         try {
-            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            val conn = (URL(info.apkUrl).openConnection() as HttpURLConnection).apply {
                 connectTimeout = 15000
                 readTimeout = 60000
                 setRequestProperty("User-Agent", "Kryodeck")

@@ -58,11 +58,12 @@ What it does now (v0.1, skeleton):
   on-device GPU driver for phone hardware; its main branch is Mali, and other
   phone GPU branches (for example Apple) will sit under DECKERD too
   (`kryodeck.apk`). **Garden** = the handheld-based driver for other handhelds
-  (`kryodeck-Garden.apk`). Settings shows the codename and driver. The update
-  banner and Settings offer both builds: DECKERD and Garden can install over
-  each other and over older standard builds (same app id and signing key, so
-  data stays). The drivers themselves are not wired in yet; these are build
-  labels.
+  (`kryodeck-Garden.apk`). Settings shows the codename and driver. A build
+  only updates its own codename: DECKERD updates from `kryodeck.apk`, Garden
+  from `kryodeck-Garden.apk`. DECKERD can install over the standard build and
+  Garden can install over the standard build (same app id and signing key, so
+  data stays), but DECKERD and Garden do not install over each other. The
+  drivers themselves are not wired in yet; these are build labels.
 - **Store:** opens kryo.to in a web view inside the app. Web pages stay in
   the app; other links (mailto:, intent:) go to the system.
 - **Cleanup (code kept, tab hidden for now):** pick a folder with Android's

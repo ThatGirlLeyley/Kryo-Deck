@@ -329,12 +329,13 @@ fun MainScreen(
             updateMsg = if (found != null && found.versionCode > buildNumber) "New build ${found.versionCode} is ready." else "Kryodeck is up to date."
         }
     }
-    val installUpdate: (Boolean) -> Unit = { garden ->
+    val installUpdate: () -> Unit = {
         update?.let { found ->
             scope.launch {
-                val codename = if (garden) "Garden" else "DECKERD"
-                updateMsg = "Downloading build ${found.versionCode} ($codename)..."
-                updateMsg = Updater.downloadAndInstall(ctx, found, garden)
+                // Only this build's own codename: DECKERD updates over the standard
+                // build or DECKERD, Garden over the standard build or Garden.
+                updateMsg = "Downloading build ${found.versionCode} (${BuildConfig.DRIVER_CODENAME})..."
+                updateMsg = Updater.downloadAndInstall(ctx, found)
             }
         }
     }
@@ -383,18 +384,19 @@ fun MainScreen(
                 Modifier.fillMaxWidth().padding(12.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
             ) {
-                Column(Modifier.fillMaxWidth().padding(12.dp)) {
-                    Text("New build ${newer.versionCode}", fontWeight = FontWeight.Bold)
-                    Text(
-                        updateError ?: updateMsg ?: "Pick the build to install. Your data stays.",
-                        color = if (updateError != null) Color(0xFFFF6B6B) else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Button(onClick = { installUpdate(false) }) { Text("DECKERD") }
-                        Spacer(Modifier.width(8.dp))
-                        OutlinedButton(onClick = { installUpdate(true) }) { Text("Garden") }
+                Row(
+                    Modifier.fillMaxWidth().padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("New build ${newer.versionCode}", fontWeight = FontWeight.Bold)
+                        Text(
+                            updateError ?: updateMsg ?: "Ready to update (${BuildConfig.DRIVER_CODENAME})",
+                            color = if (updateError != null) Color(0xFFFF6B6B) else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
+                    Button(onClick = installUpdate) { Text("Update now") }
                 }
             }
         }
@@ -475,7 +477,7 @@ fun SettingsScreen(
     updateError: String?,
     downloadedApk: File?,
     onCheck: () -> Unit,
-    onInstall: (Boolean) -> Unit,
+    onInstall: () -> Unit,
     onOpenInstaller: () -> Unit,
     onInput: (InputMode) -> Unit,
     onPickDevice: (DeviceProfile) -> Unit,
@@ -526,29 +528,10 @@ fun SettingsScreen(
         }
         Spacer(Modifier.height(6.dp))
         if (update != null) {
-            val newer = update.versionCode > buildNumber
-            Text(
-                if (newer) "Build ${update.versionCode} is ready. Pick a build to install; DECKERD and Garden can install over each other and over older builds."
-                else "You are on build $buildNumber. You can switch between DECKERD and Garden; your data stays.",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.height(6.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Button(
-                    onClick = { onInstall(false) },
-                    enabled = update.deckerdUrl != null,
-                ) { Text(if (newer) "Update to DECKERD" else "Install DECKERD") }
-                Spacer(Modifier.width(8.dp))
-                OutlinedButton(
-                    onClick = { onInstall(true) },
-                    enabled = update.gardenUrl != null,
-                ) { Text(if (newer) "Update to Garden" else "Install Garden") }
-            }
-            Spacer(Modifier.height(6.dp))
-            OutlinedButton(onClick = onCheck) { Text("Check for updates") }
-        } else {
-            OutlinedButton(onClick = onCheck) { Text("Check for updates") }
+            Button(onClick = onInstall) { Text("Update to build ${update.versionCode} (${BuildConfig.DRIVER_CODENAME})") }
         }
+        Spacer(Modifier.height(6.dp))
+        OutlinedButton(onClick = onCheck) { Text("Check for updates") }
         if (downloadedApk != null) {
             Spacer(Modifier.height(6.dp))
             OutlinedButton(onClick = onOpenInstaller) { Text("Open downloaded APK in system installer") }
