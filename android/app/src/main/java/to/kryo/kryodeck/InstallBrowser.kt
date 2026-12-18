@@ -59,6 +59,8 @@ fun InstallBrowserDialog(
     val token = remember { KryotoAccount.token(ctx) }
     val blockAds = remember { AdBlock.isEnabled(ctx) }
     var status by remember { mutableStateOf("Loading kryo.to...") }
+    // True after the window bounced back from an ad page, so the message can be shown.
+    var adClosed by remember { mutableStateOf(false) }
     // The page and the download listener can report the same link; send it once.
     val sentLink = remember { booleanArrayOf(false) }
     fun sendLink(u: String) {
@@ -87,6 +89,23 @@ fun InstallBrowserDialog(
         }
     }
 
+    fun isKryotoPage(url: String): Boolean {
+        return try {
+            val u = URL(url)
+            u.protocol == "https" && (u.host == "kryo.to" || u.host.endsWith(".kryo.to"))
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    // An ad page must never stay open: go back to the game page and say so.
+    fun bounceFromAd(view: WebView?) {
+        adClosed = true
+        status = "Ad closed. Back on the kryo.to game page. Tap Download again."
+        if (view == null) return
+        if (view.canGoBack()) view.goBack() else view.loadUrl(pageUrl)
+    }
+
     val web = remember {
         WebView(ctx).apply {
             settings.javaScriptEnabled = true
@@ -112,8 +131,19 @@ fun InstallBrowserDialog(
                         sendLink(u)
                         return true
                     }
-                    if (blockAds && AdBlock.shouldBlock(ctx, u)) return true
-                    return !isWebUrl(u)
+                    if (!isWebUrl(u)) return true
+                    val mainFrame = request.isForMainFrame
+                    if (blockAds && AdBlock.shouldBlock(ctx, u)) {
+                        // Blocked ad file: a frame gets an empty answer; the main page goes back.
+                        if (mainFrame) bounceFromAd(view)
+                        return true
+                    }
+                    // The main page left kryo.to (an ad page or another site): go back by itself.
+                    if (mainFrame && !isKryotoPage(u)) {
+                        bounceFromAd(view)
+                        return true
+                    }
+                    return false
                 }
 
                 @Deprecated("Deprecated in Java")
@@ -123,16 +153,27 @@ fun InstallBrowserDialog(
                         sendLink(url)
                         return true
                     }
-                    if (blockAds && AdBlock.shouldBlock(ctx, url)) return true
-                    return !isWebUrl(url)
+                    if (!isWebUrl(url)) return true
+                    if (!isKryotoPage(url)) {
+                        bounceFromAd(view)
+                        return true
+                    }
+                    return false
                 }
 
                 override fun onPageFinished(view: WebView?, url: String?) {
-                    val host = try { URL(url ?: "").host } catch (e: Exception) { "" }
-                    status = if (host == "kryo.to" || host.endsWith(".kryo.to")) {
-                        "Tap Download. kryo.to's first click may open an ad: close the ad (Back), then tap Download again."
+                    if (isKryotoPage(url ?: "")) {
+                        status = if (adClosed) {
+                            adClosed = false
+                            "Ad closed. Back on the kryo.to game page. Tap Download again."
+                        } else {
+                            "Tap Download. kryo.to's first click may open an ad: close the ad (Back), then tap Download again."
+                        }
+                    } else if (url == null || url.startsWith("about:") || url.startsWith("data:")) {
+                        // A blank blocked frame, not a page.
                     } else {
-                        "This is an ad or another page. Press Back to return to the kryo.to game page."
+                        // Landed on an ad or another page: go back to the game page by itself.
+                        bounceFromAd(view)
                     }
                 }
             }
@@ -181,8 +222,9 @@ fun InstallBrowserDialog(
                 }
                 Text(
                     "kryo.to wants a browser check for this download. Tap Download on the page below. " +
-                        "kryo.to's first click opens an ad: close the ad (Back) and tap Download again. " +
-                        "When the file starts, Kryodeck downloads it, checks it and installs it.",
+                        "kryo.to's first click opens an ad: if an ad page opens, Kryodeck closes it and goes " +
+                        "back to the game page by itself. Tap Download again. When the file starts, " +
+                        "Kryodeck downloads it, checks it and installs it.",
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 2.dp),

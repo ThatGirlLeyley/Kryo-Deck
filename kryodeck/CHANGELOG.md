@@ -2,6 +2,11 @@
 
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
+## Build 85
+- Download window: if the page leaves kryo.to and lands on an ad page (or any other site), the window goes back to the kryo.to game page by itself and shows "Ad closed. Back on the kryo.to game page. Tap Download again."
+- Links to other sites in the main page are also sent back to the game page. kryo.to links and the download link still work.
+- The hint text in the download window now says that an ad page is closed by itself.
+
 ## Build 84
 - The download window ad blocker now uses the same big host list as the desktop app's browser (`assets/adblock-hosts.txt`, about 53,000 ad hosts from the lists bundled with uBlock Origin). Before, it only had a short list of 32 hosts, and kryo.to's ad came from a host that was not on it.
 - kryo.to, its subdomains, and `challenges.cloudflare.com` are still never blocked. The short list stays as a fallback.
