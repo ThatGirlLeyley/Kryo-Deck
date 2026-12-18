@@ -303,7 +303,7 @@ fun MainScreen(
 ) {
     val ctx = LocalContext.current
     val device = Devices.byId(deviceId)
-    val tabs = listOf("Stats", "Cleanup", "Games", "Settings")
+    val tabs = listOf("Stats", "Store", "Games", "Settings")
     val pager = rememberPagerState(pageCount = { tabs.size })
     val scope = rememberCoroutineScope()
     var update by remember { mutableStateOf<Updater.Info?>(null) }
@@ -398,7 +398,7 @@ fun MainScreen(
         ) { page ->
             when (page) {
                 0 -> StatsScreen(ctx)
-                1 -> CleanupScreen(ctx)
+                1 -> StoreScreen()
                 2 -> Placeholder(
                     "Games",
                     "Per-game presets live here. GameNative comes later as a plugin.",

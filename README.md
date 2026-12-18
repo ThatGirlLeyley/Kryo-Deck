@@ -54,10 +54,12 @@ What it does now (v0.1, skeleton):
   choice. In "Both" mode it follows what is connected.
 - **Tested status:** a device says "Tested on ..." only after Kryodeck ran on
   it and worked. Otherwise it says "Not tested yet". Google Pixel 8a is tested.
-- **Cleanup:** pick a folder with Android's folder picker. Kryodeck scans it
-  for junk (logs, temp files, cache folders, empty folders), shows the size of
-  each item, deletes only what you tick after a confirm screen, and keeps a
-  short history. It never deletes outside the folder you picked.
+- **Store:** opens kryo.to in a web view inside the app. Web pages stay in
+  the app; other links (mailto:, intent:) go to the system.
+- **Cleanup (code kept, tab hidden for now):** pick a folder with Android's
+  folder picker, scan for junk, delete ticked items after a confirm screen,
+  and keep a short history. The Cleanup tab was replaced by the Store tab;
+  the code is still in `android/app/src/main/java/to/kryo/kryodeck/Cleanup*.kt`.
 
 Per-game presets are planned. GameNative is not part of Kryodeck
 yet; it comes later as a plugin. Kryodeck never changes GameNative settings or
