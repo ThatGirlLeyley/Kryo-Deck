@@ -1,7 +1,9 @@
 package to.kryo.kryodeck
 
 import android.content.Context
+import android.content.Intent
 import android.content.SharedPreferences
+import android.net.Uri
 import android.os.Bundle
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -501,6 +503,12 @@ fun StatsScreen(ctx: Context) {
     }
 }
 
+private fun openLink(ctx: Context, url: String) {
+    try {
+        ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+    } catch (_: Exception) {}
+}
+
 @Composable
 fun SettingsScreen(
     ctx: Context,
@@ -695,6 +703,14 @@ fun SettingsScreen(
             Spacer(Modifier.height(6.dp))
             OutlinedButton(onClick = onOpenInstaller) { Text("Open downloaded APK in system installer") }
         }
+
+        Spacer(Modifier.height(20.dp))
+        HorizontalDivider()
+        Spacer(Modifier.height(12.dp))
+        Text("Community and support", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        OutlinedButton(onClick = { openLink(ctx, "https://discord.gg/feu4bt4Jnz") }) { Text("Join Discord") }
+        Spacer(Modifier.height(6.dp))
+        OutlinedButton(onClick = { openLink(ctx, "https://ko-fi.com/thatgirlleyley") }) { Text("Support on Ko-fi") }
 
         Spacer(Modifier.height(20.dp))
         HorizontalDivider()

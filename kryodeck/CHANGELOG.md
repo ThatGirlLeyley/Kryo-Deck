@@ -2,6 +2,9 @@
 
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
+## Build 66
+- Test SNOW with Debug log On now runs Box64 in interpreter mode (slower). This tests if a Box64 code-cache bug crashes `wineserver`.
+
 ## Build 65
 - Removed the temporary SNOW debug probes (process scan, prefix and ktmp listing, foreground `wineserver`). The `Debug log: On/Off` switch stays.
 
