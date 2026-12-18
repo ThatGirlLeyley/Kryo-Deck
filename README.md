@@ -54,6 +54,10 @@ What it does now (v0.1, skeleton):
   choice. In "Both" mode it follows what is connected.
 - **Tested status:** a device says "Tested on ..." only after Kryodeck ran on
   it and worked. Otherwise it says "Not tested yet". Google Pixel 8a is tested.
+- **Build codenames (phone builds, one per driver set):** **DECKERD** = stock
+  GPU driver (`kryodeck.apk`), **Garden** = Turnip GPU driver
+  (`kryodeck-Garden.apk`). Settings shows the codename and driver. Each build
+  updates itself from the APK with its own codename.
 - **Store:** opens kryo.to in a web view inside the app. Web pages stay in
   the app; other links (mailto:, intent:) go to the system.
 - **Cleanup (code kept, tab hidden for now):** pick a folder with Android's

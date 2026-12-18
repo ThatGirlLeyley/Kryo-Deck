@@ -49,22 +49,23 @@ jobs:
           echo "$KEYSTORE_B64" | base64 -d > kryodeck.keystore
           echo "Signing key written."
 
-      - name: Build signed release APK
+      - name: Build signed release APKs (DECKERD stock driver, Garden Turnip driver)
         env:
           KRYODECK_VERSION_CODE: ${{ github.run_number }}
           KRYODECK_STORE_PASSWORD: ${{ secrets.KRYODECK_KEYSTORE_PASSWORD }}
-        run: gradle assembleRelease --no-daemon
+        run: gradle assembleStockRelease assembleTurnipRelease --no-daemon
 
-      - name: Collect the APK
+      - name: Collect the APKs
         run: |
           mkdir -p out
-          cp app/build/outputs/apk/release/app-release.apk out/kryodeck.apk
+          cp app/build/outputs/apk/stock/release/app-stock-release.apk out/kryodeck.apk
+          cp app/build/outputs/apk/turnip/release/app-turnip-release.apk out/kryodeck-Garden.apk
           ls -la out
 
       - uses: actions/upload-artifact@v4
         with:
           name: kryodeck-apk
-          path: android/out/kryodeck.apk
+          path: android/out/*.apk
 
       - name: Publish the beta release
         working-directory: .
@@ -72,10 +73,13 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release delete kryodeck-beta --yes --cleanup-tag 2>/dev/null || true
-          gh release create kryodeck-beta android/out/kryodeck.apk \
+          gh release create kryodeck-beta android/out/kryodeck.apk android/out/kryodeck-Garden.apk \
             --prerelease \
             --title "Kryodeck beta (build ${{ github.run_number }})" \
             --notes "versionCode=${{ github.run_number }}
 
           Kryodeck 0.1 beta build ${{ github.run_number }}, built from main.
-          Installed copies offer this update in Settings or with the Update button."
+          Phone build codenames, one per driver set:
+          - kryodeck.apk = DECKERD (Stock GPU driver)
+          - kryodeck-Garden.apk = Garden (Turnip GPU driver)
+          Installed copies offer the update for their own codename in Settings or with the Update button."

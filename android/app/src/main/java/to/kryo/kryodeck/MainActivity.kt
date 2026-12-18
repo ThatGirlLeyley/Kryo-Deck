@@ -531,6 +531,12 @@ fun SettingsScreen(
         Spacer(Modifier.height(12.dp))
         Text("Kryodeck 0.1 beta (build $buildNumber)", fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
         Text(
+            "Codename ${BuildConfig.DRIVER_CODENAME}  ·  ${BuildConfig.DRIVER_LABEL}",
+            fontFamily = FontFamily.Monospace,
+            fontSize = 12.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
             "Based on Kryoto Desktop 0.4.2",
             fontFamily = FontFamily.Monospace,
             fontSize = 12.sp,

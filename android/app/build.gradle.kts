@@ -32,6 +32,24 @@ android {
         }
     }
 
+    // Phone build codenames, one per driver set. The codename says which GPU
+    // driver that APK is built for: DECKERD = stock driver, Garden = Turnip.
+    flavorDimensions += "driver"
+    productFlavors {
+        create("stock") {
+            dimension = "driver"
+            buildConfigField("String", "DRIVER_CODENAME", "\"DECKERD\"")
+            buildConfigField("String", "DRIVER_LABEL", "\"Stock GPU driver\"")
+            buildConfigField("String", "DRIVER_ID", "\"stock\"")
+        }
+        create("turnip") {
+            dimension = "driver"
+            buildConfigField("String", "DRIVER_CODENAME", "\"Garden\"")
+            buildConfigField("String", "DRIVER_LABEL", "\"Turnip GPU driver\"")
+            buildConfigField("String", "DRIVER_ID", "\"turnip\"")
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
@@ -53,6 +71,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 }
 
