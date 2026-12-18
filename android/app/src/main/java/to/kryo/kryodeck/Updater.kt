@@ -107,6 +107,15 @@ object Updater {
         lastError = null
         val apk = File(ctx.cacheDir, "kryodeck-update.apk")
         try {
+            val lu = URL(info.apkUrl)
+            val lh = lu.host?.lowercase() ?: ""
+            if (lu.protocol != "https" || !(lh == "github.com" || lh.endsWith(".github.com") ||
+                    lh == "githubusercontent.com" || lh.endsWith(".githubusercontent.com"))
+            ) {
+                val msg = "Download failed: the update link is not from GitHub."
+                lastError = msg
+                return@withContext msg
+            }
             val conn = (URL(info.apkUrl).openConnection() as HttpURLConnection).apply {
                 connectTimeout = 15000
                 readTimeout = 60000
@@ -125,6 +134,8 @@ object Updater {
             val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
             params.setSize(apk.length())
             val id = pi.createSession(params)
+            var committed = false
+            try {
             pi.openSession(id).use { session ->
                 session.openWrite("kryodeck.apk", 0, apk.length()).use { out ->
                     apk.inputStream().use { it.copyTo(out) }
@@ -136,6 +147,10 @@ object Updater {
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
                 )
                 session.commit(pending.intentSender)
+                committed = true
+            }
+            } finally {
+                if (!committed) try { pi.abandonSession(id) } catch (_: Exception) {}
             }
             "Install prompt opened"
         } catch (e: Exception) {

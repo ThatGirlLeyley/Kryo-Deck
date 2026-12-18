@@ -15,7 +15,7 @@ import android.view.Display
 object Stats {
     data class Row(val label: String, val value: String)
 
-    private fun gb(bytes: Long): String = "%.1f GB".format(bytes / 1_073_217_024.0)
+    private fun gb(bytes: Long): String = "%.1f GB".format(bytes / 1_073_741_824.0)
 
     fun collect(ctx: Context): List<Row> {
         val rows = mutableListOf<Row>()

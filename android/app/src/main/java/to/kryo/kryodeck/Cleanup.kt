@@ -27,7 +27,8 @@ object Cleanup {
 
     private data class Row(val docId: String, val name: String, val isDir: Boolean, val size: Long)
 
-    private fun children(ctx: Context, tree: Uri, parentDocId: String): List<Row> {
+    /** Children of one folder, or null if the folder could not be read (so it is never called empty by mistake). */
+    private fun children(ctx: Context, tree: Uri, parentDocId: String): List<Row>? {
         val uri = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parentDocId)
         val cols = arrayOf(
             DocumentsContract.Document.COLUMN_DOCUMENT_ID,
@@ -36,14 +37,19 @@ object Cleanup {
             DocumentsContract.Document.COLUMN_SIZE,
         )
         val out = mutableListOf<Row>()
-        ctx.contentResolver.query(uri, cols, null, null, null)?.use { c ->
-            while (c.moveToNext()) {
-                val id = c.getString(0) ?: continue
-                val name = c.getString(1) ?: continue
-                val mime = c.getString(2)
-                val size = if (c.isNull(3)) 0L else c.getLong(3)
-                out += Row(id, name, mime == DocumentsContract.Document.MIME_TYPE_DIR, size)
+        try {
+            val cursor = ctx.contentResolver.query(uri, cols, null, null, null) ?: return null
+            cursor.use { c ->
+                while (c.moveToNext()) {
+                    val id = c.getString(0) ?: continue
+                    val name = c.getString(1) ?: continue
+                    val mime = c.getString(2)
+                    val size = if (c.isNull(3)) 0L else c.getLong(3)
+                    out += Row(id, name, mime == DocumentsContract.Document.MIME_TYPE_DIR, size)
+                }
             }
+        } catch (e: Exception) {
+            return null
         }
         return out
     }
@@ -61,7 +67,7 @@ object Cleanup {
     }
 
     private fun walk(ctx: Context, tree: Uri, docId: String, rel: String, items: MutableList<CleanupItem>) {
-        val kids = children(ctx, tree, docId)
+        val kids = children(ctx, tree, docId) ?: return
         if (kids.isEmpty()) {
             if (rel.isNotEmpty()) {
                 val uri = DocumentsContract.buildDocumentUriUsingTree(tree, docId)
@@ -90,7 +96,7 @@ object Cleanup {
     /** Adds every file and folder under docId to out, children before their parent. Returns the total size. */
     private fun collectTree(ctx: Context, tree: Uri, docId: String, out: MutableList<Uri>): Long {
         var total = 0L
-        val kids = children(ctx, tree, docId)
+        val kids = children(ctx, tree, docId) ?: return total
         for (k in kids) {
             val u = DocumentsContract.buildDocumentUriUsingTree(tree, k.docId)
             if (k.isDir) total += collectTree(ctx, tree, k.docId, out) else total += k.size

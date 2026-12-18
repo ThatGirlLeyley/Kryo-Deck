@@ -76,7 +76,6 @@ fun GamesScreen(ctx: Context) {
 
     // Install from the kryo.to account into the Games folder
     var installingSlug by remember { mutableStateOf<String?>(null) }
-    var installProgress by remember { mutableStateOf("") }
     var installMsg by remember { mutableStateOf<String?>(null) }
     var installJob by remember { mutableStateOf<Job?>(null) }
     // kryo.to's browser check: the game whose download needs it, and its page
@@ -118,16 +117,13 @@ fun GamesScreen(ctx: Context) {
     fun startInstall(g: AccountGame, link: String? = null) {
         installingSlug = g.slug
         installMsg = null
-        installProgress = "Starting..."
         val id = nextDownloadId++
         downloads = (listOf(DownloadItem(id, g.title, "running", "Starting...")) +
             downloads.filter { it.state != "waiting" }).take(10)
         installJob = scope.launch {
-            var needsBrowser = false
             try {
                 val folder = Installer.install(ctx, g.slug, g.title, link) { p ->
                     val t = p.text()
-                    installProgress = t
                     val f = if ((p.stage == "download" || p.stage == "check") && p.total > 0)
                         (p.done.toFloat() / p.total.toFloat()).coerceIn(0f, 1f) else null
                     updateDownload(id) { it.copy(text = t, frac = f) }
@@ -137,7 +133,6 @@ fun GamesScreen(ctx: Context) {
                 loadFolder()
             } catch (e: Installer.BrowserCheckNeeded) {
                 // Open kryo.to's game page so the check can be passed there.
-                needsBrowser = true
                 updateDownload(id) { it.copy(state = "waiting", text = "Waiting for the browser check on kryo.to...", frac = null) }
                 webPage = e.pageUrl
                 webGame = g
@@ -148,11 +143,10 @@ fun GamesScreen(ctx: Context) {
                 installMsg = "Install of ${g.title} failed: ${e.message ?: e.javaClass.simpleName}"
                 updateDownload(id) { it.copy(state = "failed", text = "Failed: ${e.message ?: e.javaClass.simpleName}", frac = null) }
             } finally {
-                if (!needsBrowser) {
-                    installingSlug = null
-                    installJob = null
-                    installProgress = ""
-                }
+                // The browser dialog blocks Install buttons on its own (webGame != null),
+                // so clear the job here in every case, including BrowserCheckNeeded.
+                installingSlug = null
+                installJob = null
             }
         }
     }

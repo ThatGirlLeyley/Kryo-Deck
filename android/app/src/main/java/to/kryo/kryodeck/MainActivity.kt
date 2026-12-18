@@ -417,6 +417,8 @@ fun MainScreen(
         Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
         HorizontalPager(
             state = pager,
+            // Keep every tab alive, so a running download and the store page survive a swipe.
+            beyondViewportPageCount = 3,
             modifier = Modifier.fillMaxSize().onFocusChanged { contentFocused = it.hasFocus },
         ) { page ->
             when (page) {
@@ -713,7 +715,7 @@ fun SettingsScreen(
             Text(updateError, color = Color(0xFFFF6B6B))
         }
         Spacer(Modifier.height(6.dp))
-        if (update != null) {
+        if (update != null && update.versionCode > buildNumber) {
             Button(onClick = onInstall) { Text("Update to build ${update.versionCode} (${BuildConfig.DRIVER_CODENAME})") }
         }
         Spacer(Modifier.height(6.dp))

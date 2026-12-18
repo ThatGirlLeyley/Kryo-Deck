@@ -102,20 +102,49 @@ object Installer {
         headers: Map<String, String>,
         readTimeout: Int = READ_TIMEOUT,
     ): HttpURLConnection {
-        val c = URL(url).openConnection() as HttpURLConnection
-        c.requestMethod = method
-        c.connectTimeout = API_TIMEOUT
-        c.readTimeout = readTimeout
-        c.instanceFollowRedirects = true
-        c.setRequestProperty("Accept", "*/*")
-        c.setRequestProperty("User-Agent", UA)
-        for ((k, v) in headers) c.setRequestProperty(k, v)
-        if (body != null) {
-            c.doOutput = true
-            c.setRequestProperty("Content-Type", "application/json")
-            c.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+        var current = url
+        var hdrs = headers
+        var hops = 0
+        while (true) {
+            val c = URL(current).openConnection() as HttpURLConnection
+            c.requestMethod = method
+            c.connectTimeout = API_TIMEOUT
+            c.readTimeout = readTimeout
+            c.setRequestProperty("Accept", "*/*")
+            c.setRequestProperty("User-Agent", UA)
+            for ((k, v) in hdrs) c.setRequestProperty(k, v)
+            if (body != null) {
+                // API calls keep the default redirect behavior.
+                c.instanceFollowRedirects = true
+                c.doOutput = true
+                c.setRequestProperty("Content-Type", "application/json")
+                c.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+                return c
+            }
+            // GET: follow redirects by hand, only to https, and drop auth headers
+            // when the host changes (so a cookie or token never goes to another site).
+            c.instanceFollowRedirects = false
+            val code = c.responseCode
+            if (code in 300..399 && code != 304) {
+                val loc = c.getHeaderField("Location")
+                c.disconnect()
+                if (hops >= 5) throw Exception("kryo.to redirected too many times.")
+                if (loc.isNullOrEmpty()) throw Exception("kryo.to sent a redirect with no address.")
+                val from = URL(current)
+                val next = URL(from, loc)
+                if (next.protocol != "https") throw Exception("kryo.to redirected to an unsafe address.")
+                if (next.host != from.host) {
+                    hdrs = hdrs.filterKeys {
+                        !it.equals("Cookie", true) && !it.equals("Authorization", true) &&
+                            !it.equals("x-kryo-install", true) && !it.equals("x-kryo-pow", true)
+                    }
+                }
+                current = next.toString()
+                hops++
+                continue
+            }
+            return c
         }
-        return c
     }
 
     private class Answer(val code: Int, val text: String)
@@ -333,14 +362,22 @@ object Installer {
     }
 
     private suspend fun unzip(archive: File, dest: File) {
+        val root = dest.canonicalFile
         ZipInputStream(archive.inputStream().buffered()).use { zip ->
             var e = zip.nextEntry
             while (e != null) {
                 checkCancel()
                 val out = safeChild(dest, e.name)
+                if (out == root) {
+                    e = zip.nextEntry
+                    continue
+                }
                 if (e.isDirectory) {
                     out.mkdirs()
                 } else {
+                    if (e.size > 0 && e.size > dest.usableSpace) {
+                        throw Exception("Not enough free space to unpack ${e.name}.")
+                    }
                     out.parentFile?.mkdirs()
                     out.outputStream().use { o -> zip.copyTo(o, 64 * 1024) }
                 }
@@ -350,14 +387,22 @@ object Installer {
     }
 
     private suspend fun unzip7z(archive: File, dest: File) {
+        val root = dest.canonicalFile
         SevenZFile(archive).use { sz ->
             var entry = sz.nextEntry
             while (entry != null) {
                 checkCancel()
                 val out = safeChild(dest, entry.name)
+                if (out == root) {
+                    entry = sz.nextEntry
+                    continue
+                }
                 if (entry.isDirectory) {
                     out.mkdirs()
                 } else {
+                    if (entry.size > 0 && entry.size > dest.usableSpace) {
+                        throw Exception("Not enough free space to unpack ${entry.name}.")
+                    }
                     out.parentFile?.mkdirs()
                     out.outputStream().use { o ->
                         val buf = ByteArray(64 * 1024)
@@ -480,7 +525,7 @@ object Installer {
         cacheDir.mkdirs()
         val partArchive = File(cacheDir, "download.part")
         val gamesDir = Games.folder(ctx)
-        val folderName = safeName(title).ifEmpty { safeName(slug) }
+        val folderName = safeName(title).ifEmpty { safeName(slug) }.ifEmpty { "game" }
         val partDir = File(gamesDir, ".$folderName.part")
         try {
             report(Progress("Checking kryo.to...", 0, 0))
@@ -501,6 +546,15 @@ object Installer {
                     throw Exception("The browser gave a link that is not from Kryoto.")
                 }
                 made
+            }
+            if (link != null) {
+                // A link from the WebView must still point at a kryo.to download.
+                val lu = try { URL(url) } catch (e: Exception) { null }
+                if (lu == null || lu.protocol != "https" ||
+                    (lu.host != "kryo.to" && !lu.host.endsWith(".kryo.to")) || !lu.path.startsWith("/d/")
+                ) {
+                    throw Exception("The browser gave a link that is not from Kryoto.")
+                }
             }
             val name = nameFromLink(url) ?: "$folderName.zip"
             if (partArchive.exists()) partArchive.delete()
@@ -528,13 +582,25 @@ object Installer {
             // as it was until now, and is put back if the swap fails.
             val target = File(gamesDir, folderName)
             val old = File(gamesDir, ".$folderName.old")
-            if (old.exists()) old.deleteRecursively()
+            if (old.exists()) {
+                if (!target.exists()) {
+                    // Left over from an interrupted swap: put it back before we go on.
+                    if (!old.renameTo(target)) {
+                        throw Exception("An older copy of Games/$folderName is at Games/.$folderName.old. Move it back first.")
+                    }
+                } else {
+                    old.deleteRecursively()
+                }
+            }
             if (target.exists() && !target.renameTo(old)) {
                 throw Exception("Could not replace the existing Games/$folderName folder.")
             }
             if (!partDir.renameTo(target)) {
-                if (old.exists() && !target.exists()) old.renameTo(target)
-                throw Exception("Could not move the unpacked game into the Games folder.")
+                val restored = !old.exists() || target.exists() || old.renameTo(target)
+                throw Exception(
+                    if (restored) "Could not move the unpacked game into the Games folder."
+                    else "Could not move the unpacked game into place. Your old copy is at Games/.$folderName.old.",
+                )
             }
             if (old.exists()) old.deleteRecursively()
             report(Progress("Installed as Games/$folderName", 0, 0))

@@ -2,6 +2,7 @@ package to.kryo.kryodeck
 
 import android.content.Context
 import android.os.Build
+import android.webkit.CookieManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -14,6 +15,7 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.util.concurrent.ConcurrentHashMap
 
 /** One game on the kryo.to account's library (Playing, Plan to Play, ...). */
 data class AccountGame(
@@ -67,6 +69,11 @@ object KryotoAccount {
     fun signOut(ctx: Context) {
         sp(ctx).edit().remove(KEY_TOKEN).remove(KEY_NAME).apply()
         detailCache.clear()
+        // Also drop the session cookie the download WebView stored.
+        try {
+            CookieManager.getInstance().removeAllCookies(null)
+            CookieManager.getInstance().flush()
+        } catch (_: Exception) {}
     }
 
     private fun deviceName(): String = "Kryodeck (${Build.MANUFACTURER} ${Build.MODEL})".trim()
@@ -93,7 +100,7 @@ object KryotoAccount {
             if (body != null) {
                 c.doOutput = true
                 c.setRequestProperty("Content-Type", "application/json")
-                c.outputStream.use { it.write(body.toByteArray()) }
+                c.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
             }
             val code = c.responseCode
             val stream = if (code in 200..299) c.inputStream else c.errorStream
@@ -193,7 +200,7 @@ object KryotoAccount {
     }
 
     // slug -> (size, kind); kept for the session so Refresh does not refetch every page.
-    private val detailCache = HashMap<String, Pair<String?, GameKind>>()
+    private val detailCache = ConcurrentHashMap<String, Pair<String?, GameKind>>()
 
     /** The account's saved games, with size and what can play them where kryo.to knows. */
     suspend fun library(ctx: Context): Result<List<AccountGame>> = withContext(Dispatchers.IO) {
@@ -201,7 +208,7 @@ object KryotoAccount {
             val tok = token(ctx)
             if (tok.isEmpty()) return@withContext Result.failure(AccountException(401, "Not signed in."))
             val (status, text) = request("GET", "$BASE/api/account/library", token = tok, cookie = tok)
-            if (status == 401 || status == 403) {
+            if (status == 401) {
                 return@withContext Result.failure(AccountException(401, "kryo.to sign-in expired. Sign in again."))
             }
             if (status !in 200..299) return@withContext Result.failure(AccountException(status, errorText(text, status)))

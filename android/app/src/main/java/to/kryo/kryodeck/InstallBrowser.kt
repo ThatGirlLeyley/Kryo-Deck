@@ -59,6 +59,14 @@ fun InstallBrowserDialog(
     val token = remember { KryotoAccount.token(ctx) }
     val blockAds = remember { AdBlock.isEnabled(ctx) }
     var status by remember { mutableStateOf("Loading kryo.to...") }
+    // The page and the download listener can report the same link; send it once.
+    val sentLink = remember { booleanArrayOf(false) }
+    fun sendLink(u: String) {
+        if (!sentLink[0]) {
+            sentLink[0] = true
+            onLink(u)
+        }
+    }
 
     fun isFileLink(url: String): Boolean {
         return try {
@@ -85,7 +93,7 @@ fun InstallBrowserDialog(
             settings.domStorageEnabled = true
             CookieManager.getInstance().apply {
                 setAcceptCookie(true)
-                setCookie("https://kryo.to", "kryo_session=$token; Path=/; Secure")
+                setCookie("https://kryo.to", "kryo_session=$token; Path=/; Secure; HttpOnly")
                 flush()
             }
             webViewClient = object : WebViewClient() {
@@ -101,7 +109,7 @@ fun InstallBrowserDialog(
                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                     val u = request?.url?.toString() ?: return false
                     if (isFileLink(u)) {
-                        onLink(u)
+                        sendLink(u)
                         return true
                     }
                     if (blockAds && AdBlock.shouldBlock(u)) return true
@@ -112,7 +120,7 @@ fun InstallBrowserDialog(
                 override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
                     if (url == null) return false
                     if (isFileLink(url)) {
-                        onLink(url)
+                        sendLink(url)
                         return true
                     }
                     if (blockAds && AdBlock.shouldBlock(url)) return true
@@ -129,7 +137,7 @@ fun InstallBrowserDialog(
                 }
             }
             setDownloadListener { url, _, _, _, _ ->
-                if (isFileLink(url)) onLink(url)
+                if (isFileLink(url)) sendLink(url)
             }
             loadUrl(pageUrl)
         }

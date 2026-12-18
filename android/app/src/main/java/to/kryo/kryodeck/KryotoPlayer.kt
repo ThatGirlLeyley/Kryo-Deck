@@ -2,6 +2,8 @@ package to.kryo.kryodeck
 
 import android.content.Context
 import android.os.Build
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
@@ -40,6 +42,10 @@ object KryotoPlayer : GamePlayer {
     /** The game process started by play(), so stop() can end it. */
     @Volatile
     private var running: Process? = null
+
+    /** True while play() is starting, so two taps cannot start two games. */
+    @Volatile
+    private var starting = false
 
     @Volatile
     var runningGame: String? = null
@@ -133,11 +139,12 @@ object KryotoPlayer : GamePlayer {
         return dir
     }
 
-    override suspend fun play(ctx: Context, game: PlayableGame, settings: PlaySettings): String? {
-        return try {
-            if (running?.isAlive == true) {
-                return "A game is already running in Frost (${runningGame ?: "game"}). Stop it first."
+    override suspend fun play(ctx: Context, game: PlayableGame, settings: PlaySettings): String? = withContext(Dispatchers.IO) {
+        try {
+            if (starting || running?.isAlive == true) {
+                return@withContext "A game is already running in Frost (${runningGame ?: "game"}). Stop it first."
             }
+            starting = true
             if (Build.VERSION.SDK_INT < Wine.MIN_API) {
                 return "Box64 needs Android 9 (API ${Wine.MIN_API}) or newer; this phone is API ${Build.VERSION.SDK_INT}."
             }
@@ -175,8 +182,8 @@ object KryotoPlayer : GamePlayer {
                 .redirectErrorStream(true)
             pb.environment().putAll(env)
             val p = pb.start()
-            running = p
             runningGame = game.title
+            running = p
             // Watch it in the background so runningGame clears when the game exits.
             Thread {
                 try {
@@ -191,12 +198,14 @@ object KryotoPlayer : GamePlayer {
             null
         } catch (e: Exception) {
             "Could not start Frost: ${e.message ?: e.javaClass.simpleName}"
+        } finally {
+            starting = false
         }
     }
 
-    override suspend fun stop(ctx: Context, game: PlayableGame): String? {
-        val p = running ?: return "Nothing is running in Frost."
-        return try {
+    override suspend fun stop(ctx: Context, game: PlayableGame): String? = withContext(Dispatchers.IO) {
+        val p = running ?: return@withContext "Nothing is running in Frost."
+        return@withContext try {
             p.destroy()
             if (Build.VERSION.SDK_INT >= 26) {
                 Thread.sleep(400)

@@ -55,8 +55,11 @@ object Kryoto {
         a = a.removePrefix("http://").removePrefix("https://").trimEnd('/')
         if (a.isEmpty()) return ""
         // An IPv6 literal or host without a port gets the first port Kryoto tries.
-        val hasPort = if (a.startsWith("[")) a.contains("]:") else a.count { it == ':' } == 1
-        return if (hasPort) a else "$a:$DEFAULT_PORT"
+        val colons = a.count { it == ':' }
+        val hasPort = if (a.startsWith("[")) a.contains("]:") else colons == 1
+        // A bare IPv6 address needs brackets before a port is added.
+        val host = if (!a.startsWith("[") && colons > 1) "[$a]" else a
+        return if (hasPort) a else "$host:$DEFAULT_PORT"
     }
 
     data class PairQr(val code: String, val hosts: List<String>)

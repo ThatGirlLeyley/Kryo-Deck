@@ -96,6 +96,7 @@ object Wine {
             reader.start()
             if (!p.waitFor(25, TimeUnit.SECONDS)) {
                 p.destroyForcibly()
+                killStaleWine()
                 return "timed out after 25 seconds\n${out.toString().trim()}"
             }
             reader.join(2000)
@@ -171,15 +172,21 @@ object Wine {
         }
     }
 
+    @Synchronized
     private fun extractWine(ctx: Context) {
         val dir = wineDir(ctx)
         dir.mkdirs()
+        val root = dir.canonicalFile
         ZipInputStream(ctx.assets.open(WINE_ASSET).buffered()).use { zip ->
             var e = zip.nextEntry
             while (e != null) {
                 val name = e.name
-                // The zip stores symlinks as small text files; a plain path check keeps us inside dir.
-                val out = File(dir, name)
+                // The zip stores symlinks as small text files. Keep every path inside dir.
+                val out = File(dir, name).canonicalFile
+                if (out != root && !out.path.startsWith(root.path + File.separator)) {
+                    e = zip.nextEntry
+                    continue
+                }
                 if (e.isDirectory) {
                     out.mkdirs()
                 } else if (!name.startsWith("bin/") || name == "bin/wine" || name == "bin/wineserver") {
@@ -233,7 +240,8 @@ object Wine {
             val cmd = try {
                 File(dir, "cmdline").readBytes().toString(Charsets.UTF_8).replace('\u0000', ' ')
             } catch (_: Exception) { return@forEach }
-            if (cmd.contains("kryoto/runtime/wine") || cmd.contains("wineserver")) {
+            // Only this app's SNOW folder: wine, wineserver and their children all run from there.
+            if (cmd.contains("/kryoto/runtime/wine/")) {
                 try { android.system.Os.kill(pid, android.system.OsConstants.SIGKILL) } catch (_: Exception) {}
             }
         }
@@ -307,6 +315,7 @@ object Wine {
         if (!done) {
             p.destroyForcibly()
             try { p.waitFor(5, TimeUnit.SECONDS) } catch (_: Exception) {}
+            killStaleWine()
         }
         reader.join(2000)
         val text = out.toString().trim()

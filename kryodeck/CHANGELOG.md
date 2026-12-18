@@ -2,6 +2,22 @@
 
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
+## Build 80
+- Code review fixes:
+  - Closing the browser-check window no longer leaves Install buttons locked (stuck on Cancel).
+  - A game download now keeps running when you swipe to another tab. The Store page also keeps its place and history. All four tabs stay alive.
+  - The update button in Settings only shows when there is a newer build.
+  - kryo.to links are checked in more places: the link from the browser window must be https on kryo.to with a `/d/` path, GET redirects only go to https and drop sign-in headers on a host change, and Store/URL checks match the host exactly.
+  - The download WebView sends a captured link only once, so two installs cannot start on the same file. The session cookie is now HttpOnly, and Sign out clears WebView cookies.
+  - App backup is off (`allowBackup=false`), so sign-in tokens are not copied to cloud backup.
+  - Installer fixes: unpacking refuses entries that need more space than is free; an empty title/slug falls back to "game"; a leftover hidden old folder is put back before a new swap; a failed restore now says where the old copy is.
+  - Account list: a 403 is no longer treated as sign-in expired, and the detail cache is thread-safe.
+  - Frost: Play and Stop do their file and process work off the main thread, and two quick Play taps cannot start two games.
+  - SNOW unpack now checks every file path stays inside the Wine folder; timeouts kill leftover Wine processes; stale-Wine cleanup only matches this app's SNOW folder.
+  - Cleaner: a folder that cannot be read is no longer offered as an "Empty folder".
+  - Updater: the APK link must be https from GitHub, and a failed install session is abandoned.
+  - Stats GB value fixed; bare IPv6 addresses in Kryoto Desktop pairing get brackets.
+
 ## Build 79
 - Fixed the download window: the **Close** button moved to the top row, next to the title. The phone's bottom bar could hide it at the bottom of the screen.
 - The window now keeps its content away from the phone's top and bottom system bars.

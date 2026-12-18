@@ -36,15 +36,26 @@ private const val STORE_URL = "https://kryo.to"
 private const val STORE_PREFS = "kryodeck"
 private const val KEY_LAST_URL = "store_last_url"
 
+/** True for https links on kryo.to or a kryo.to subdomain. */
+private fun isKryotoPage(url: String): Boolean {
+    return try {
+        val u = java.net.URL(url)
+        val h = u.host?.lowercase() ?: return false
+        u.protocol == "https" && (h == "kryo.to" || h.endsWith(".kryo.to"))
+    } catch (e: Exception) {
+        false
+    }
+}
+
 /** The last kryo.to page that was open, or kryo.to itself. */
 private fun savedStoreUrl(ctx: android.content.Context): String {
     val v = ctx.getSharedPreferences(STORE_PREFS, android.content.Context.MODE_PRIVATE)
         .getString(KEY_LAST_URL, null)
-    return if (v != null && v.startsWith("https://") && v.contains("kryo.to")) v else STORE_URL
+    return if (v != null && isKryotoPage(v)) v else STORE_URL
 }
 
 private fun saveStoreUrl(ctx: android.content.Context, url: String) {
-    if (url.startsWith("https://") && url.contains("kryo.to")) {
+    if (isKryotoPage(url)) {
         ctx.getSharedPreferences(STORE_PREFS, android.content.Context.MODE_PRIVATE)
             .edit().putString(KEY_LAST_URL, url).apply()
     }
