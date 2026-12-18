@@ -4,10 +4,12 @@ import android.content.Context
 import java.net.URL
 
 /**
- * Small built-in ad blocker for the download WebView window.
+ * Built-in ad blocker for the download WebView window.
  *
- * It blocks requests to a short list of known third-party ad hosts, and
- * nothing else. kryo.to (and its subdomains) and Cloudflare's Turnstile check
+ * It blocks requests to ad hosts and nothing else. The main list is the same
+ * one the desktop app's browser uses (assets/adblock-hosts.txt, made from the
+ * lists bundled with uBlock Origin), plus a small built-in fallback list.
+ * kryo.to (and its subdomains) and Cloudflare's Turnstile check
  * (challenges.cloudflare.com) are never blocked, so the check and the
  * download still work.
  *
@@ -16,9 +18,10 @@ import java.net.URL
 object AdBlock {
     private const val PREFS = "kryodeck"
     private const val KEY_ENABLED = "adblock_download_window"
+    private const val HOSTS_ASSET = "adblock-hosts.txt"
 
-    /** Known ad and tracker hosts. A host or any subdomain of it is blocked. */
-    private val BLOCKED = listOf(
+    /** Small fallback list, used if the asset list cannot be read. */
+    private val FALLBACK = listOf(
         "doubleclick.net",
         "googlesyndication.com",
         "googleadservices.com",
@@ -53,6 +56,38 @@ object AdBlock {
         "kadam.net",
     )
 
+    private class Hosts(val block: HashSet<String>, val allow: HashSet<String>)
+
+    @Volatile
+    private var loaded: Hosts? = null
+
+    private fun hosts(ctx: Context): Hosts {
+        loaded?.let { return it }
+        synchronized(this) {
+            loaded?.let { return it }
+            val block = HashSet<String>(FALLBACK)
+            val allow = HashSet<String>()
+            try {
+                ctx.applicationContext.assets.open(HOSTS_ASSET).bufferedReader().useLines { lines ->
+                    for (raw in lines) {
+                        val line = raw.trim()
+                        if (line.isEmpty() || line.startsWith("#")) continue
+                        when {
+                            line.startsWith("@@") -> allow.add(line.substring(2))
+                            line.endsWith(" 3p") -> block.add(line.dropLast(3))
+                            else -> block.add(line)
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                // Keep the fallback list.
+            }
+            val h = Hosts(block, allow)
+            loaded = h
+            return h
+        }
+    }
+
     fun isEnabled(ctx: Context): Boolean =
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_ENABLED, true)
 
@@ -75,10 +110,23 @@ object AdBlock {
         null
     }
 
+    /** The host and every parent domain: a.b.com, b.com, com. */
+    private fun suffixes(host: String): Sequence<String> = sequence {
+        yield(host)
+        var i = host.indexOf('.')
+        while (i >= 0) {
+            yield(host.substring(i + 1))
+            i = host.indexOf('.', i + 1)
+        }
+    }
+
     /** True when this URL is on a blocked ad host and is not an allowed host. */
-    fun shouldBlock(url: String): Boolean {
+    fun shouldBlock(ctx: Context, url: String): Boolean {
         val host = hostOf(url) ?: return false
         if (host.isEmpty() || isAllowedHost(host)) return false
-        return BLOCKED.any { host == it || host.endsWith(".$it") }
+        val h = hosts(ctx)
+        val parts = suffixes(host).toList()
+        if (parts.any { it in h.allow }) return false
+        return parts.any { it in h.block }
     }
 }

@@ -2,6 +2,11 @@
 
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
+## Build 84
+- The download window ad blocker now uses the same big host list as the desktop app's browser (`assets/adblock-hosts.txt`, about 53,000 ad hosts from the lists bundled with uBlock Origin). Before, it only had a short list of 32 hosts, and kryo.to's ad came from a host that was not on it.
+- kryo.to, its subdomains, and `challenges.cloudflare.com` are still never blocked. The short list stays as a fallback.
+- The ad blocker switch stays on by default.
+
 ## Build 83
 - The ad blocker in the download window is now **on by default**. It worked in phone testing: the ad stayed away and the download still started.
 - Settings text for the switch now says it is on by default, and that you can turn it off if a download stops working. If you already turned the switch off, your choice is kept.

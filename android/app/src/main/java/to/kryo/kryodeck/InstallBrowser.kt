@@ -99,7 +99,7 @@ fun InstallBrowserDialog(
             webViewClient = object : WebViewClient() {
                 override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
                     val u = request?.url?.toString()
-                    if (blockAds && u != null && AdBlock.shouldBlock(u)) {
+                    if (blockAds && u != null && AdBlock.shouldBlock(ctx, u)) {
                         // Empty answer: the ad file is never downloaded.
                         return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
                     }
@@ -112,7 +112,7 @@ fun InstallBrowserDialog(
                         sendLink(u)
                         return true
                     }
-                    if (blockAds && AdBlock.shouldBlock(u)) return true
+                    if (blockAds && AdBlock.shouldBlock(ctx, u)) return true
                     return !isWebUrl(u)
                 }
 
@@ -123,7 +123,7 @@ fun InstallBrowserDialog(
                         sendLink(url)
                         return true
                     }
-                    if (blockAds && AdBlock.shouldBlock(url)) return true
+                    if (blockAds && AdBlock.shouldBlock(ctx, url)) return true
                     return !isWebUrl(url)
                 }
 
