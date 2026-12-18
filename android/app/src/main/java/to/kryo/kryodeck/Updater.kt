@@ -103,8 +103,21 @@ class InstallReceiver : BroadcastReceiver() {
 
     override fun onReceive(ctx: Context, intent: Intent) {
         val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
+        if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+            // Android hands the installer's confirm screen back to us; open it.
+            val confirm = if (Build.VERSION.SDK_INT >= 33) {
+                intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra(Intent.EXTRA_INTENT)
+            }
+            if (confirm != null) {
+                confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                ctx.startActivity(confirm)
+                return
+            }
+        }
         val msg = when (status) {
-            PackageInstaller.STATUS_PENDING_USER_ACTION -> "Confirm the update on screen"
             PackageInstaller.STATUS_SUCCESS -> "Kryodeck updated"
             else -> "Update not installed"
         }
