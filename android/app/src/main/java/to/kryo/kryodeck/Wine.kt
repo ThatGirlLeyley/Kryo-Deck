@@ -177,7 +177,7 @@ object Wine {
 
     private const val DEBUG_PREFS = "kryodeck"
     private const val DEBUG_KEY = "snowDebug"
-    private const val DEBUG_MAX_CHARS = 16000
+    private const val DEBUG_MAX_CHARS = 6000
 
     fun isDebug(ctx: Context): Boolean =
         ctx.getSharedPreferences(DEBUG_PREFS, Context.MODE_PRIVATE).getBoolean(DEBUG_KEY, false)
@@ -212,29 +212,6 @@ object Wine {
                 try { android.system.Os.kill(pid, android.system.OsConstants.SIGKILL) } catch (_: Exception) {}
             }
         }
-    }
-
-    /** Names of files in a folder, for debug output only. */
-    private fun dirSummary(dir: File): String =
-        dir.list()?.sorted()?.joinToString(", ")?.ifEmpty { null } ?: "(none)"
-
-    /** Wine / wineserver processes still alive (same app only), for debug output only. */
-    private fun wineProcesses(): List<String> {
-        val myPid = android.os.Process.myPid()
-        val res = mutableListOf<String>()
-        File("/proc").listFiles()?.forEach { dir ->
-            val pid = dir.name.toIntOrNull() ?: return@forEach
-            if (pid == myPid || pid <= 1) return@forEach
-            val cmd = try {
-                File(dir, "cmdline").readBytes().toString(Charsets.UTF_8).replace('\u0000', ' ')
-            } catch (_: Exception) { return@forEach }
-            if (!cmd.contains("kryoto/runtime/wine") && !cmd.contains("wineserver")) return@forEach
-            val stat = try { File(dir, "stat").readText() } catch (_: Exception) { "" }
-            val name = stat.substringAfter('(').substringBefore(')')
-            val state = stat.substringAfterLast(')').trim().substringBefore(' ')
-            res += "$pid $state $name"
-        }
-        return res
     }
 
     /**
@@ -272,55 +249,23 @@ object Wine {
         }
         val home = rootDir(ctx)
         return@withContext try {
-            val wineEnv = buildMap {
-                put("HOME", home.absolutePath)
-                put("TMPDIR", home.absolutePath)
-                put("WINEPREFIX", prefix.absolutePath)
-                put("WINEDEBUG", if (debug) "err+all,fixme+all,warn+all,trace+server,trace+process,trace+module" else "-all")
-                put("WINEDLLOVERRIDES", "winemenubuilder.exe=d;mscoree,mshtml=")
-                put("BOX64_LOG", if (debug) "1" else "0")
-                put("BOX64_NOBANNER", "1")
-                // Wine lives in <wine>/lib/wine/{x86_64-unix,x86_64-windows}.
-                put("WINEDLLPATH", File(wineDir(ctx), "lib/wine").absolutePath)
-                // Box64 has no wrapped libgcc_s, but Wine's ntdll.so needs
-                // libgcc_s.so.1. Box64 takes the x86_64 one from our x64 lib
-                // folder, so it must be in BOX64_LD_LIBRARY_PATH.
-                put("BOX64_LD_LIBRARY_PATH", libDir(ctx).absolutePath)
-            }
-            // Debug only: run wineserver ourselves in the foreground, so its log and
-            // exit code are visible. Wine finds its socket and uses this server.
-            val serverOut = StringBuilder()
-            var server: Process? = null
-            if (debug) {
-                val spb = ProcessBuilder(lib.absolutePath, File(wineDir(ctx), "bin/wineserver").absolutePath, "-f", "-d")
-                spb.directory(prefix)
-                spb.redirectErrorStream(true)
-                spb.environment().putAll(wineEnv)
-                server = try { spb.start() } catch (_: Exception) { null }
-                server?.let { sp ->
-                    Thread {
-                        try {
-                            sp.inputStream.bufferedReader().use { r ->
-                                var line = r.readLine()
-                                while (line != null) {
-                                    if (serverOut.length < 400000) serverOut.append(line).append('\n')
-                                    line = r.readLine()
-                                }
-                            }
-                        } catch (_: Exception) {}
-                    }.start()
-                    val deadline = System.currentTimeMillis() + 5000
-                    while (sp.isAlive && System.currentTimeMillis() < deadline && !serverOut.contains("wineserver: starting")) {
-                        Thread.sleep(100)
-                    }
-                    Thread.sleep(300)
-                }
-            }
             val pb = ProcessBuilder(lib.absolutePath, wine.absolutePath, exe.absolutePath)
             pb.directory(prefix)
             pb.redirectErrorStream(true)
-            pb.environment().putAll(wineEnv)
-            val started = System.currentTimeMillis()
+            val env = pb.environment()
+            env["HOME"] = home.absolutePath
+            env["TMPDIR"] = home.absolutePath
+            env["WINEPREFIX"] = prefix.absolutePath
+            env["WINEDEBUG"] = if (debug) "err+fixme+server+process+module" else "-all"
+            env["WINEDLLOVERRIDES"] = "winemenubuilder.exe=d;mscoree,mshtml="
+            env["BOX64_LOG"] = if (debug) "1" else "0"
+            env["BOX64_NOBANNER"] = "1"
+            // Wine lives in <wine>/lib/wine/{x86_64-unix,x86_64-windows}.
+            env["WINEDLLPATH"] = File(wineDir(ctx), "lib/wine").absolutePath
+            // Box64 has no wrapped libgcc_s, but Wine's ntdll.so needs
+            // libgcc_s.so.1. Box64 takes the x86_64 one from our x64 lib
+            // folder, so it must be in BOX64_LD_LIBRARY_PATH.
+            env["BOX64_LD_LIBRARY_PATH"] = libDir(ctx).absolutePath
             val p = pb.start()
             val out = StringBuilder()
             var okSeen = false
@@ -353,23 +298,7 @@ object Wine {
                 else -> "FAILED: SNOW test exited with $exit (page size: $pageSize)\n" +
                     "Debug log is off. Turn it on below Test SNOW for full logs."
             }
-            // Extra facts after the run: did Wine make a prefix, a socket, or leave processes behind?
-            val info = if (!debug) "" else buildString {
-                val secs = (System.currentTimeMillis() - started) / 1000
-                val left = wineProcesses()
-                append("\n--- after run (${secs}s) ---\n")
-                append("drive_c: ${File(prefix, "drive_c").isDirectory}, system.reg: ${File(prefix, "system.reg").isFile}, user.reg: ${File(prefix, "user.reg").isFile}\n")
-                append("prefix: ${dirSummary(prefix)}\n")
-                append("ktmp: ${dirSummary(File(prefix, "ktmp"))}\n")
-                append("still running: ${if (left.isEmpty()) "none" else left.joinToString("; ")}\n")
-                server?.let { sp ->
-                    append("server: ${if (sp.isAlive) "still running (killed now)" else "exited ${sp.exitValue()}"}\n")
-                    val slog = serverOut.toString().trim()
-                    if (slog.isNotEmpty()) append("server log tail:\n${slog.takeLast(2500)}\n")
-                    if (sp.isAlive) sp.destroy()
-                }
-            }
-            "$header\n${snowShowLines(text, debug)}$info"
+            "$header\n${snowShowLines(text, debug)}"
         } catch (e: Exception) {
             "Could not start SNOW: ${e.message ?: e.javaClass.simpleName}"
         }

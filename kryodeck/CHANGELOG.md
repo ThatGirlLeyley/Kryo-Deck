@@ -2,6 +2,9 @@
 
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
+## Build 65
+- Removed the temporary SNOW debug probes (process scan, prefix and ktmp listing, foreground `wineserver`). The `Debug log: On/Off` switch stays.
+
 ## Build 64
 - Test SNOW with Debug log On now starts `wineserver` in the foreground. The result shows if it stays alive or its exit code, and the end of its log.
 
