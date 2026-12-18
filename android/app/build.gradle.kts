@@ -62,4 +62,6 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.ui:ui")
     implementation("androidx.core:core-ktx:1.15.0")
+    // QR scanning for Kryoto Desktop's kryoto://pair code.
+    implementation("com.journeyapps:zxing-android-embedded:4.3.0")
 }

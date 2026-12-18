@@ -1,6 +1,7 @@
 package to.kryo.kryodeck
 
 import android.content.Context
+import android.net.Uri
 import android.os.Build
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -56,6 +57,29 @@ object Kryoto {
         // An IPv6 literal or host without a port gets the first port Kryoto tries.
         val hasPort = if (a.startsWith("[")) a.contains("]:") else a.count { it == ':' } == 1
         return if (hasPort) a else "$a:$DEFAULT_PORT"
+    }
+
+    data class PairQr(val code: String, val hosts: List<String>)
+
+    /**
+     * Reads the QR code that Kryoto Desktop shows:
+     * `kryoto://pair?c=042517&h=192.168.1.5:47821&h=10.0.0.2:47822&i=10af...`
+     * "c" is the 6-digit code, each "h" is an address of the PC.
+     */
+    fun parsePairQr(text: String): PairQr? {
+        val u = try {
+            Uri.parse(text.trim())
+        } catch (e: Exception) {
+            return null
+        }
+        if (!u.scheme.equals("kryoto", ignoreCase = true) || !u.host.equals("pair", ignoreCase = true)) return null
+        val code = u.getQueryParameter("c")?.trim() ?: return null
+        if (code.length != 6 || !code.all { it.isDigit() }) return null
+        val hosts = u.getQueryParameters("h").orEmpty()
+            .map { cleanAddress(it) }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        return PairQr(code, hosts)
     }
 
     private fun deviceName(): String = "${Build.MANUFACTURER} ${Build.MODEL}".trim().ifEmpty { "Android" }

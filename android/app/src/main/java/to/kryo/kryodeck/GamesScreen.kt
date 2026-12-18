@@ -1,6 +1,7 @@
 package to.kryo.kryodeck
 
 import android.content.Context
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -33,6 +34,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -63,6 +66,56 @@ fun GamesScreen(ctx: Context) {
     var inputCode by remember { mutableStateOf("") }
     var pairing by remember { mutableStateOf(false) }
     var pairError by remember { mutableStateOf<String?>(null) }
+
+    fun pairWithQr(text: String) {
+        val qr = Kryoto.parsePairQr(text)
+        if (qr == null) {
+            pairError = "That is not a Kryoto pair QR code."
+            return
+        }
+        if (qr.hosts.isEmpty()) {
+            pairError = "This QR code has no PC address. Use the address and code instead."
+            return
+        }
+        pairing = true
+        pairError = null
+        scope.launch {
+            var lastError = "Could not pair."
+            for (host in qr.hosts) {
+                val r = Kryoto.pair(ctx, host, qr.code)
+                if (r.isSuccess) {
+                    pairing = false
+                    pcName = r.getOrThrow()
+                    address = Kryoto.address(ctx)
+                    inputCode = ""
+                    paired = true
+                    return@launch
+                }
+                val e = r.exceptionOrNull() as? Kryoto.KryotoException
+                lastError = e?.message ?: "Could not pair."
+                // A wrong code is the same for every address: stop, do not burn tries.
+                if (e != null && e.status == 401) break
+            }
+            pairing = false
+            pairError = lastError
+        }
+    }
+
+    val scanner = rememberLauncherForActivityResult(ScanContract()) { res ->
+        val contents = res.contents
+        if (!contents.isNullOrEmpty()) pairWithQr(contents)
+    }
+
+    fun startScan() {
+        pairError = null
+        scanner.launch(
+            ScanOptions()
+                .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                .setPrompt("Scan the QR code shown in Kryoto Desktop")
+                .setBeepEnabled(false)
+                .setOrientationLocked(false)
+        )
+    }
 
     // Library
     var snapshot by remember { mutableStateOf<KryotoSnapshot?>(null) }
@@ -107,12 +160,23 @@ fun GamesScreen(ctx: Context) {
 
         if (!paired) {
             Text(
-                "On the PC: Settings > Devices > Phone > \"On this network\" > Enter details manually. " +
-                    "Type the address and the 6-digit code here.",
+                "On the PC: Settings > Devices > Phone > \"On this network\". Then scan the QR code, " +
+                    "or type the address and the 6-digit code from \"Enter details manually\".",
                 fontSize = 14.sp,
                 color = MUTED,
                 modifier = Modifier.padding(bottom = 12.dp),
             )
+            Button(
+                enabled = !pairing,
+                onClick = { startScan() },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(if (pairing) "Connecting..." else "Scan QR code")
+            }
+            if (pairError != null) {
+                Text(pairError ?: "", color = ERROR_RED, fontSize = 14.sp, modifier = Modifier.padding(top = 10.dp))
+            }
+            Text("Or type it in:", fontSize = 13.sp, color = MUTED, modifier = Modifier.padding(top = 14.dp, bottom = 6.dp))
             OutlinedTextField(
                 value = inputAddress,
                 onValueChange = { inputAddress = it },
@@ -134,6 +198,7 @@ fun GamesScreen(ctx: Context) {
             Spacer(Modifier.height(12.dp))
             Button(
                 enabled = !pairing && inputAddress.isNotBlank() && inputCode.length == 6,
+                modifier = Modifier.padding(top = 0.dp),
                 onClick = {
                     pairing = true
                     pairError = null
@@ -154,9 +219,6 @@ fun GamesScreen(ctx: Context) {
                 },
             ) {
                 Text(if (pairing) "Connecting..." else "Connect")
-            }
-            pairError?.let {
-                Text(it, color = ERROR_RED, fontSize = 14.sp, modifier = Modifier.padding(top = 10.dp))
             }
         } else {
             Row(
