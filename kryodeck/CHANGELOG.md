@@ -2,6 +2,9 @@
 
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
+## Build 86
+- Removed the Cleaner tab for now. The tab bar is back to Stats, Store, Games and Settings. The Cleaner code stays in the project, so it can come back later after a game download works.
+
 ## Build 85
 - Download window: if the page leaves kryo.to and lands on an ad page (or any other site), the window goes back to the kryo.to game page by itself and shows "Ad closed. Back on the kryo.to game page. Tap Download again."
 - Links to other sites in the main page are also sent back to the game page. kryo.to links and the download link still work.

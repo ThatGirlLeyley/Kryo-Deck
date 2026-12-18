@@ -328,7 +328,7 @@ fun MainScreen(
 ) {
     val ctx = LocalContext.current
     val device = Devices.byId(deviceId)
-    val tabs = listOf("Stats", "Store", "Games", "Cleaner", "Settings")
+    val tabs = listOf("Stats", "Store", "Games", "Settings")
     // The picked tab survives a rotation or other recreation.
     var savedPage by rememberSaveable { mutableIntStateOf(0) }
     val pager = rememberPagerState(initialPage = savedPage, pageCount = { tabs.size })
@@ -444,7 +444,6 @@ fun MainScreen(
                 0 -> StatsScreen(ctx)
                 1 -> StoreScreen(ctx)
                 2 -> GamesScreen(ctx)
-                3 -> CleanupScreen(ctx)
                 else -> SettingsScreen(
                     ctx = ctx,
                     device = device,
