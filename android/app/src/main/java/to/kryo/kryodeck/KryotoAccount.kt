@@ -122,7 +122,7 @@ object KryotoAccount {
                 .put("device_name", deviceName())
                 .toString()
             val (status, text) = request("POST", "$BASE/api/auth/device", body = body)
-            if (status != 200) {
+            if (status !in 200..299) {
                 return@withContext Result.failure(AccountException(status, errorText(text, status)))
             }
             val j = JSONObject(text)
@@ -163,7 +163,7 @@ object KryotoAccount {
             } catch (e: Exception) {
                 continue
             }
-            if (status != 200) continue
+            if (status !in 200..299) continue
             val p = try { JSONObject(text) } catch (e: Exception) { continue }
             when (p.optString("status")) {
                 "ok" -> {
@@ -185,7 +185,7 @@ object KryotoAccount {
     /** Who the token belongs to, for a friendly name. */
     private fun me(token: String): String {
         val (status, text) = request("GET", "$BASE/api/auth/me", token = token)
-        if (status != 200) return ""
+        if (status !in 200..299) return ""
         val user = JSONObject(text).optJSONObject("user") ?: return ""
         return listOf("username", "displayName", "display_name", "name")
             .mapNotNull { k -> user.optString(k).takeIf { it.isNotBlank() && it != "null" } }
@@ -204,7 +204,7 @@ object KryotoAccount {
             if (status == 401 || status == 403) {
                 return@withContext Result.failure(AccountException(401, "kryo.to sign-in expired. Sign in again."))
             }
-            if (status != 200) return@withContext Result.failure(AccountException(status, errorText(text, status)))
+            if (status !in 200..299) return@withContext Result.failure(AccountException(status, errorText(text, status)))
             val entries = JSONObject(text).optJSONArray("entries") ?: return@withContext Result.success(emptyList())
             val base = ArrayList<Triple<String, String, String>>() // slug, title, status
             for (i in 0 until entries.length()) {
@@ -244,7 +244,7 @@ object KryotoAccount {
         return try {
             val url = "$BASE/api/games/" + URLEncoder.encode(slug, "UTF-8").replace("+", "%20")
             val (status, text) = request("GET", url)
-            if (status != 200) return null to GameKind.UNKNOWN
+            if (status !in 200..299) return null to GameKind.UNKNOWN
             val g = JSONObject(text).optJSONObject("game") ?: return null to GameKind.UNKNOWN
             val size = listOf("size", "download_size")
                 .mapNotNull { k -> g.optString(k).takeIf { it.isNotBlank() && it != "null" } }
