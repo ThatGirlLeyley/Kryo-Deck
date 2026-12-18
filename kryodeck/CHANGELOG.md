@@ -2,6 +2,11 @@
 
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
+## Build 77
+- Added a small built-in ad blocker for the download WebView window. When it is on, page files from a short list of known third-party ad hosts are not loaded, and links that try to go to those ad hosts are blocked.
+- kryo.to (and its subdomains) and Cloudflare's check (`challenges.cloudflare.com`) are never blocked, so the check and the download still work.
+- Settings now has an **Ad blocker in the download window** switch. It is off by default until it is tested on the phone.
+
 ## Build 76
 - Fixed the download page closing when you close kryo.to's ad. kryo.to shows one ad on the first click of Download; Back now goes back in the page (from the ad to the game page) instead of closing the download window. Tap Download again after you close the ad.
 - The page now says what to do: close the ad with Back, then tap Download again. A page that is not kryo.to says "Press Back to return to the kryo.to game page".

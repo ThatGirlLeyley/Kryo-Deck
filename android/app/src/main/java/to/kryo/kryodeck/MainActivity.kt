@@ -39,6 +39,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
@@ -646,6 +647,24 @@ fun SettingsScreen(
             snowDebug = !snowDebug
             Wine.setDebug(ctx, snowDebug)
         }) { Text("Debug log: " + if (snowDebug) "On" else "Off", fontSize = 12.sp) }
+        var adBlock by remember { mutableStateOf(AdBlock.isEnabled(ctx)) }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Ad blocker in the download window", fontSize = 13.sp)
+            Spacer(Modifier.width(8.dp))
+            Switch(
+                checked = adBlock,
+                onCheckedChange = {
+                    adBlock = it
+                    AdBlock.setEnabled(ctx, it)
+                },
+            )
+        }
+        Text(
+            "Blocks known third-party ad sites in the kryo.to download window. kryo.to and " +
+                "Cloudflare's check stay allowed. Off by default until it is tested on the phone.",
+            fontSize = 12.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
         snowTest?.let { t ->
             SelectionContainer {
                 Text(

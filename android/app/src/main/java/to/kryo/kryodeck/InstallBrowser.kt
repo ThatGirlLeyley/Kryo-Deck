@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.layout.Column
@@ -31,6 +32,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import java.io.ByteArrayInputStream
 import java.net.URL
 
 /**
@@ -51,6 +53,7 @@ fun InstallBrowserDialog(
     onClose: () -> Unit,
 ) {
     val token = remember { KryotoAccount.token(ctx) }
+    val blockAds = remember { AdBlock.isEnabled(ctx) }
     var status by remember { mutableStateOf("Loading kryo.to...") }
 
     fun isFileLink(url: String): Boolean {
@@ -82,12 +85,22 @@ fun InstallBrowserDialog(
                 flush()
             }
             webViewClient = object : WebViewClient() {
+                override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                    val u = request?.url?.toString()
+                    if (blockAds && u != null && AdBlock.shouldBlock(u)) {
+                        // Empty answer: the ad file is never downloaded.
+                        return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                    }
+                    return super.shouldInterceptRequest(view, request)
+                }
+
                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                     val u = request?.url?.toString() ?: return false
                     if (isFileLink(u)) {
                         onLink(u)
                         return true
                     }
+                    if (blockAds && AdBlock.shouldBlock(u)) return true
                     return !isWebUrl(u)
                 }
 
@@ -98,6 +111,7 @@ fun InstallBrowserDialog(
                         onLink(url)
                         return true
                     }
+                    if (blockAds && AdBlock.shouldBlock(url)) return true
                     return !isWebUrl(url)
                 }
 
