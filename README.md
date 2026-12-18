@@ -45,9 +45,11 @@ uses safe, public Android features only.
 
 What it does now (v0.1, skeleton):
 
-- **First-run setup:** detects your device (AYN Thor, generic ARM phone, or
-  Other) and asks you to confirm or pick from a list. Then asks how you use it:
-  touchscreen, controller, or both.
+- **First-run setup:** detects your device and asks you to confirm or pick from
+  a list. DECKERD only lists phones (Google Pixel 8a, Ulefone Armor 28 Ultra,
+  generic ARM phone); Garden only lists handhelds (AYN Thor, Thor Pro, Thor
+  Max, Odin, Retroid Pocket). Other / not listed is in both. Then asks how you
+  use it: touchscreen, controller, or both.
 - **Stats:** RAM, storage, battery, battery temperature, screens, chip, device,
   ABIs and Android version.
 - **Input hints:** shows tap words or controller button names, based on your

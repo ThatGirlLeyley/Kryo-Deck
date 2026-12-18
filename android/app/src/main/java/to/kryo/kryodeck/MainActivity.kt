@@ -133,7 +133,9 @@ fun App() {
     val ctx = LocalContext.current
     val prefs = remember { Prefs(ctx) }
     var setupDone by remember { mutableStateOf(prefs.setupDone) }
-    var deviceId by remember { mutableStateOf(prefs.deviceId ?: Devices.detect(ctx).first.id) }
+    var deviceId by remember {
+        mutableStateOf(prefs.deviceId?.takeIf { Devices.inBuild(it) } ?: Devices.detect(ctx).first.id)
+    }
     var inputMode by remember { mutableStateOf(prefs.inputMode) }
     var controllerOn by remember { mutableStateOf(false) }
 
