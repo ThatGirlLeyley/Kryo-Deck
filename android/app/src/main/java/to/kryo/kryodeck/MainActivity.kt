@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -554,6 +555,7 @@ fun SettingsScreen(
             },
         ) { Text(if (boxTesting) "Running Box64 test..." else "Test Box64 (run a tiny x86_64 program)") }
         if (boxTest != null) {
+            SelectionContainer {
             Text(
                 boxTest ?: "",
                 fontFamily = FontFamily.Monospace,
@@ -561,6 +563,7 @@ fun SettingsScreen(
                 color = if ((boxTest ?: "").contains("KRYODECK BOX64 TEST OK")) MaterialTheme.colorScheme.primary else Color(0xFFFF6B6B),
                 modifier = Modifier.padding(top = 4.dp),
             )
+            }
         }
         var glibcTest by remember { mutableStateOf<String?>(null) }
         var glibcTesting by remember { mutableStateOf(false) }
@@ -576,6 +579,7 @@ fun SettingsScreen(
             },
         ) { Text(if (glibcTesting) "Running glibc test..." else "Test glibc (dynamic x86_64 program)") }
         if (glibcTest != null) {
+            SelectionContainer {
             Text(
                 glibcTest ?: "",
                 fontFamily = FontFamily.Monospace,
@@ -583,6 +587,7 @@ fun SettingsScreen(
                 color = if ((glibcTest ?: "").startsWith("OK:")) MaterialTheme.colorScheme.primary else Color(0xFFFF6B6B),
                 modifier = Modifier.padding(top = 4.dp),
             )
+            }
         }
         var snowTest by remember { mutableStateOf<String?>(null) }
         var snowTesting by remember { mutableStateOf(false) }
@@ -598,6 +603,7 @@ fun SettingsScreen(
             },
         ) { Text(if (snowTesting) "Running SNOW test (first run unpacks Wine)..." else "Test SNOW (run a tiny Windows program)") }
         if (snowTest != null) {
+            SelectionContainer {
             Text(
                 snowTest ?: "",
                 fontFamily = FontFamily.Monospace,
@@ -605,6 +611,7 @@ fun SettingsScreen(
                 color = if ((snowTest ?: "").startsWith("OK:")) MaterialTheme.colorScheme.primary else Color(0xFFFF6B6B),
                 modifier = Modifier.padding(top = 4.dp),
             )
+            }
         }
         Spacer(Modifier.height(6.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
