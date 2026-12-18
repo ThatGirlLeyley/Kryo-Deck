@@ -13,12 +13,16 @@ data class DeviceProfile(
 )
 
 object Devices {
-    val thor = DeviceProfile("thor", "AYN Thor (Thor Max)", "Dual screen handheld", null)
+    val thor = DeviceProfile("thor", "AYN Thor", "Dual screen handheld", null)
+    val thorPro = DeviceProfile("thor_pro", "AYN Thor Pro", "Dual screen handheld", null)
+    val thorMax = DeviceProfile("thor_max", "AYN Thor Max", "Dual screen handheld", null)
+    val odin = DeviceProfile("odin", "AYN Odin (Odin 2 / Odin 3)", "Single screen handheld", null)
+    val retroid = DeviceProfile("retroid", "Retroid Pocket", "Single screen handheld", null)
     val pixel8a = DeviceProfile("pixel8a", "Google Pixel 8a", "Normal Android phone, one screen", null)
     val phone = DeviceProfile("phone", "Generic ARM phone", "Normal Android phone, one screen", null)
     val other = DeviceProfile("other", "Other / not listed", "Safe defaults", null)
 
-    val profiles = listOf(thor, pixel8a, phone, other)
+    val profiles = listOf(thor, thorPro, thorMax, odin, retroid, pixel8a, phone, other)
 
     fun byId(id: String?): DeviceProfile = profiles.firstOrNull { it.id == id } ?: phone
 
@@ -28,7 +32,16 @@ object Devices {
     /** Returns the best profile and whether it was an exact name match. */
     fun detect(ctx: Context): Pair<DeviceProfile, Boolean> {
         val name = "${Build.MANUFACTURER} ${Build.MODEL} ${Build.DEVICE}".lowercase()
-        if (name.contains("ayn") && name.contains("thor")) return thor to true
+
+        if (name.contains("ayn")) {
+            if (name.contains("thor")) {
+                if (name.contains("pro")) return thorPro to true
+                if (name.contains("max")) return thorMax to true
+                return thor to true
+            }
+            if (name.contains("odin")) return odin to true
+        }
+        if (name.contains("retroid")) return retroid to true
         if (name.contains("google") && name.contains("pixel 8a")) return pixel8a to true
 
         val screens = (ctx.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager).displays.size
