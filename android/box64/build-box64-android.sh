@@ -23,6 +23,11 @@ git -C src checkout -q FETCH_HEAD
 #  5. wrappedlibc: bionic lacks glibc's __errno_location, __assert_fail, __ctype_*_loc,
 #     __h_errno_location, __res_init and __res_state. Add my_ versions (ctype tables built
 #     with bionic's ctype functions) so glibc-built Wine libraries load on Android.
+#  6. signals.h / signals.c: the x86_64 glibc Wine binaries use glibc's struct sigaction
+#     layout (handler, 128-byte mask, flags, restorer), but Box64's ANDROID branch used the
+#     bionic layout (flags first). my_sigaction then read the signal mask (0x110016007 in
+#     wineserver) as the handler address, so wineserver looped on SIGSEGV in any signal.
+#     Use the glibc layout on Android and convert the mask to bionic's 64-bit sigset_t.
 #  v0.4.5-2 brought upstream's improved 16 KB page size handling, needed for Wine
 #  on phones whose kernel uses 16 KB pages (Pixel 8a). The pinned commit is after
 #  v0.4.5-2 and adds the ARM64 code-cache fixes made up to 18 Dec 2026.

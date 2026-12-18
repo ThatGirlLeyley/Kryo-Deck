@@ -2,6 +2,12 @@
 
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
+## Build 70
+- Fixed the `wineserver` crash in `init_first_thread`. Box64 on Android read `struct sigaction` with the Android C library layout, but the glibc x86_64 Wine programs use the glibc layout. Box64 then took the signal mask (0x110016007) as the signal handler address. When a signal came, Box64 jumped to that address and looped on SIGSEGV.
+- The bundled Box64 now uses the glibc `struct sigaction` layout on Android and converts the signal mask between glibc (1024 bits) and the Android C library (64 bits). This is in `box64/android.patch`.
+- From build 69: Test SNOW with Debug log On runs the wineserver call-skip probe before the normal run.
+- From build 66: Settings has "Join Discord" and "Support on Ko-fi" buttons.
+
 ## Build 69
 - Test SNOW with Debug log On now also runs a wineserver probe before the normal run. It copies the extracted `wineserver`, then patches it to skip one call at a time in `init_first_thread`: `sched_getaffinity`, `sched_setaffinity`, or `set_thread_base_priority`. It runs the SNOW test with each patched server and prints if that variant still crashes. The clean `wineserver` is restored and used for the normal test run. The probe only runs with Debug log On.
 

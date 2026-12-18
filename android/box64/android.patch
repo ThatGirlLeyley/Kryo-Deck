@@ -18,11 +18,91 @@ index 63b1331..baf26d3 100644
  #endif
 -#endif
 +
+diff --git a/src/include/signals.h b/src/include/signals.h
+index 4fc945a..10b0d94 100644
+--- a/src/include/signals.h
++++ b/src/include/signals.h
+@@ -13,13 +13,17 @@
+ typedef void (*sighandler_t)(int);
+ 
+ #ifdef ANDROID
++/* x86_64 guest programs built for glibc (for example Wine) use glibc's
++ * struct sigaction layout: the handler comes first, then a 1024-bit
++ * sigset_t, then sa_flags and sa_restorer. bionic's sigset_t is only 64
++ * bits, so spell out the guest layout here instead of using sigset_t. */
+ typedef struct x64_sigaction_s {
+-	int sa_flags;
+ 	union {
+ 	  sighandler_t _sa_handler;
+ 	  void (*_sa_sigaction)(int, siginfo_t *, void *);
+ 	} _u;
+-	sigset_t sa_mask;
++	unsigned long int sa_mask[16];
++	uint32_t sa_flags;
+ 	void (*sa_restorer)(void);
+ } x64_sigaction_t;
+ #else
 diff --git a/src/libtools/signals.c b/src/libtools/signals.c
-index e61f9ed..d3f39ee 100644
+index d2d8266..61a1768 100644
 --- a/src/libtools/signals.c
 +++ b/src/libtools/signals.c
-@@ -1934,6 +1934,24 @@ static void atfork_child_dynarec_prot(void)
+@@ -1503,11 +1503,29 @@ static void find_fake_restorer()
+     printf_log(LOG_INFO, "Inject a fake sa_restorer as %p\n", fake_restorer);
+ }
+ 
++#ifdef ANDROID
++/* Guest sigset (x86_64 glibc: 16 unsigned longs) <-> bionic sigset_t (64 bits). */
++static inline void sigmask_from_guest(sigset_t* dst, const unsigned long int* src)
++{
++    memset(dst, 0, sizeof(*dst));
++    memcpy(dst, src, sizeof(*dst) < sizeof(unsigned long int) * 16 ? sizeof(*dst) : sizeof(unsigned long int) * 16);
++}
++static inline void sigmask_to_guest(unsigned long int* dst, const sigset_t* src)
++{
++    memset(dst, 0, sizeof(unsigned long int) * 16);
++    memcpy(dst, src, sizeof(*src) < sizeof(unsigned long int) * 16 ? sizeof(*src) : sizeof(unsigned long int) * 16);
++}
++#endif
++
+ static void fill_emulated_sigaction(x64_sigaction_t* oldact, int signum, uintptr_t handler)
+ {
+     memset(oldact, 0, sizeof(*oldact));
+     oldact->sa_flags = my_context->sigflags[signum];
++#ifdef ANDROID
++    sigmask_to_guest(oldact->sa_mask, &my_context->sigmask[signum]);
++#else
+     oldact->sa_mask = my_context->sigmask[signum];
++#endif
+     oldact->sa_restorer = (void*)my_context->restorer[signum];
+     if (my_context->is_sigaction[signum])
+         oldact->_u._sa_sigaction = (void*)handler;
+@@ -1582,8 +1600,13 @@ int EXPORT my_sigaction(x64emu_t* emu, int signum, const x64_sigaction_t *act, x
+         fill_emulated_sigaction(oldact, signum, old_handler);
+     if(act) {
+         my_context->sigflags[signum] = act->sa_flags;
++#ifdef ANDROID
++        sigmask_from_guest(&my_context->sigmask[signum], act->sa_mask);
++        sigmask_from_guest(&newact.sa_mask, act->sa_mask);
++#else
+         my_context->sigmask[signum] = act->sa_mask;
+         newact.sa_mask = act->sa_mask;
++#endif
+         unblock_box64_signals(&newact.sa_mask);
+         newact.sa_flags = act->sa_flags&~0x04000000;  // No sa_restorer...
+         if(act->sa_flags&0x04) {
+@@ -1610,7 +1633,11 @@ int EXPORT my_sigaction(x64emu_t* emu, int signum, const x64_sigaction_t *act, x
+         ret = sigaction(signal_from_x64(signum), act?&newact:NULL, oldact?&old:NULL);
+     if (oldact && !box64_signal) {
+         oldact->sa_flags = old.sa_flags;
++#ifdef ANDROID
++        sigmask_to_guest(oldact->sa_mask, &old.sa_mask);
++#else
+         oldact->sa_mask = old.sa_mask;
++#endif
+         if(old.sa_flags & 0x04)
+             oldact->_u._sa_sigaction = old.sa_sigaction; //TODO should wrap...
+         else
+@@ -1996,6 +2023,24 @@ static void atfork_child_dynarec_prot(void)
      #endif
  }
  #endif
@@ -47,7 +127,7 @@ index e61f9ed..d3f39ee 100644
  void init_signal_helper(box64context_t* context)
  {
      // setup signal handling
-@@ -1955,6 +1973,11 @@ void init_signal_helper(box64context_t* context)
+@@ -2017,6 +2062,11 @@ void init_signal_helper(box64context_t* context)
      action.sa_flags = SA_SIGINFO | SA_RESTART | SA_NODEFER;
      action.sa_sigaction = my_box64signalhandler;
      sigaction(SIGABRT, &action, NULL);
@@ -60,10 +140,10 @@ index e61f9ed..d3f39ee 100644
      pthread_once(&sigstack_key_once, sigstack_key_alloc);
  #ifdef USE_SIGNAL_MUTEX
 diff --git a/src/libtools/threads.c b/src/libtools/threads.c
-index a5a807c..e2e1f7c 100644
+index b5bd2e5..8102ff5 100644
 --- a/src/libtools/threads.c
 +++ b/src/libtools/threads.c
-@@ -426,7 +426,7 @@ EXPORT int my_pthread_attr_getguardsize(x64emu_t* emu, pthread_attr_t* attr, siz
+@@ -434,7 +434,7 @@ EXPORT int my_pthread_attr_getguardsize(x64emu_t* emu, pthread_attr_t* attr, siz
  }
  EXPORT int my_pthread_attr_getinheritsched(x64emu_t* emu, pthread_attr_t* attr, int* sched)
  {
@@ -72,7 +152,7 @@ index a5a807c..e2e1f7c 100644
  	(void)emu;
  	PTHREAD_ATTR_ALIGN(attr);
  	return pthread_attr_getinheritsched(PTHREAD_ATTR(attr), sched);
-@@ -538,7 +538,7 @@ EXPORT int my_pthread_attr_setguardsize(x64emu_t* emu, pthread_attr_t* attr, siz
+@@ -546,7 +546,7 @@ EXPORT int my_pthread_attr_setguardsize(x64emu_t* emu, pthread_attr_t* attr, siz
  }
  EXPORT int my_pthread_attr_setinheritsched(x64emu_t* emu, pthread_attr_t* attr, int sched)
  {
@@ -81,7 +161,7 @@ index a5a807c..e2e1f7c 100644
  	(void)emu;
  	PTHREAD_ATTR_ALIGN(attr);
  	int ret = pthread_attr_setinheritsched(PTHREAD_ATTR(attr), sched);
-@@ -1056,7 +1056,7 @@ EXPORT int my_pthread_mutexattr_getkind_np(x64emu_t* emu, my_mutexattr_t *attr,
+@@ -1064,7 +1064,7 @@ EXPORT int my_pthread_mutexattr_getkind_np(x64emu_t* emu, my_mutexattr_t *attr,
  }
  EXPORT int my_pthread_mutexattr_getprotocol(x64emu_t* emu, my_mutexattr_t *attr, void* p)
  {
@@ -90,7 +170,7 @@ index a5a807c..e2e1f7c 100644
  	(void)emu;
  	my_mutexattr_t mattr = {0};
  	mattr.x86 = attr->x86;
-@@ -1120,7 +1120,7 @@ EXPORT int my_pthread_mutexattr_setprioceiling(x64emu_t* emu, my_mutexattr_t *at
+@@ -1128,7 +1128,7 @@ EXPORT int my_pthread_mutexattr_setprioceiling(x64emu_t* emu, my_mutexattr_t *at
  }
  EXPORT int my_pthread_mutexattr_setprotocol(x64emu_t* emu, my_mutexattr_t *attr, int p)
  {
@@ -133,10 +213,10 @@ index 1c96f4b..f49166e 100644
  {
      // skip all the parameter, but parse some of them
 diff --git a/src/wrapped/generated/functions_list.txt b/src/wrapped/generated/functions_list.txt
-index 647fee4..ae18f8f 100644
+index b79c33e..2a988d7 100644
 --- a/src/wrapped/generated/functions_list.txt
 +++ b/src/wrapped/generated/functions_list.txt
-@@ -4263,6 +4263,7 @@
+@@ -4347,6 +4347,7 @@
  #() iFEpuvvppp -> iFEpuppp
  wrappedalure:
  wrappedalut:
@@ -144,7 +224,7 @@ index 647fee4..ae18f8f 100644
  wrappedanl:
  wrappedatk:
  - vFp:
-@@ -5588,6 +5589,7 @@ wrappedlibc:
+@@ -5674,6 +5675,7 @@ wrappedlibc:
    - free
  - iFv:
    - __getpagesize
@@ -152,7 +232,7 @@ index 647fee4..ae18f8f 100644
    - fork
    - getpagesize
    - sched_getcpu
-@@ -5625,6 +5627,12 @@ wrappedlibc:
+@@ -5711,6 +5713,12 @@ wrappedlibc:
  - LFp:
    - malloc_usable_size
  - pFv:
@@ -165,7 +245,7 @@ index 647fee4..ae18f8f 100644
    - get_current_dir_name
  - pFl:
    - __sbrk
-@@ -5900,6 +5908,8 @@ wrappedlibc:
+@@ -5987,6 +5995,8 @@ wrappedlibc:
    - qsort
  - vFppiV:
    - makecontext
@@ -175,7 +255,7 @@ index 647fee4..ae18f8f 100644
    - __libc_init
  - iFiiip:
 diff --git a/src/wrapped/generated/wrappedlibctypes.h b/src/wrapped/generated/wrappedlibctypes.h
-index 81164c6..a1dc030 100644
+index 2f393b5..98743a6 100644
 --- a/src/wrapped/generated/wrappedlibctypes.h
 +++ b/src/wrapped/generated/wrappedlibctypes.h
 @@ -91,6 +91,7 @@ typedef void (*vFiipV_t)(int32_t, int32_t, void*, ...);
@@ -186,7 +266,7 @@ index 81164c6..a1dc030 100644
  typedef void (*vFpppp_t)(void*, void*, void*, void*);
  typedef int32_t (*iFiiip_t)(int32_t, int32_t, int32_t, void*);
  typedef int32_t (*iFiiiN_t)(int32_t, int32_t, int32_t, ...);
-@@ -158,6 +159,7 @@ typedef int32_t (*iFppipppp_t)(void*, void*, int32_t, void*, void*, void*, void*
+@@ -159,6 +160,7 @@ typedef int32_t (*iFppipppp_t)(void*, void*, int32_t, void*, void*, void*, void*
  	GO(cnd_destroy, vFp_t) \
  	GO(free, vFp_t) \
  	GO(__getpagesize, iFv_t) \
@@ -194,7 +274,7 @@ index 81164c6..a1dc030 100644
  	GO(fork, iFv_t) \
  	GO(getpagesize, iFv_t) \
  	GO(sched_getcpu, iFv_t) \
-@@ -185,6 +187,12 @@ typedef int32_t (*iFppipppp_t)(void*, void*, int32_t, void*, void*, void*, void*
+@@ -186,6 +188,12 @@ typedef int32_t (*iFppipppp_t)(void*, void*, int32_t, void*, void*, void*, void*
  	GO(sysconf, lFi_t) \
  	GO(getauxval, LFL_t) \
  	GO(malloc_usable_size, LFp_t) \
@@ -207,7 +287,7 @@ index 81164c6..a1dc030 100644
  	GO(get_current_dir_name, pFv_t) \
  	GO(__sbrk, pFl_t) \
  	GO(sbrk, pFl_t) \
-@@ -395,6 +403,7 @@ typedef int32_t (*iFppipppp_t)(void*, void*, int32_t, void*, void*, void*, void*
+@@ -397,6 +405,7 @@ typedef int32_t (*iFppipppp_t)(void*, void*, int32_t, void*, void*, void*, void*
  	GO(__vsyslog_chk, vFiipA_t) \
  	GO(qsort, vFpLLp_t) \
  	GO(makecontext, vFppiV_t) \
@@ -216,10 +296,10 @@ index 81164c6..a1dc030 100644
  	GO(epoll_ctl, iFiiip_t) \
  	GO(semctl, iFiiiN_t) \
 diff --git a/src/wrapped/wrappedlibc.c b/src/wrapped/wrappedlibc.c
-index 72a8c5d..db9e4a0 100644
+index 0bcad22..031bff0 100644
 --- a/src/wrapped/wrappedlibc.c
 +++ b/src/wrapped/wrappedlibc.c
-@@ -4108,8 +4108,109 @@ void InitCpuModel()
+@@ -4146,8 +4146,109 @@ void InitCpuModel()
  #endif
  
  #ifdef ANDROID
@@ -330,7 +410,7 @@ index 72a8c5d..db9e4a0 100644
  #else
  EXPORT const unsigned short int *my___ctype_b;
 diff --git a/src/wrapped/wrappedlibc_private.h b/src/wrapped/wrappedlibc_private.h
-index 9d53f3a..e9ebb23 100644
+index 4ae8ab6..51a6dde 100644
 --- a/src/wrapped/wrappedlibc_private.h
 +++ b/src/wrapped/wrappedlibc_private.h
 @@ -54,7 +54,11 @@ GOM(__asprintf, iFEppV)
@@ -383,7 +463,7 @@ index 9d53f3a..e9ebb23 100644
  GOWM(error, vFEiipV)
  GOWM(error_at_line, vFEiipupV)
  //DATAB(error_message_count, 4)
-@@ -804,7 +824,11 @@ GOW(hdestroy, vFv)
+@@ -808,7 +828,11 @@ GOW(hdestroy, vFv)
  GOW(hdestroy_r, vFp)
  //DATA(h_errlist, 
  //DATAB(__h_errno, 
@@ -395,7 +475,7 @@ index 9d53f3a..e9ebb23 100644
  GO(herror, vFp)
  #ifdef STATICBUILD
  //GO(host2netname, 
-@@ -1739,7 +1763,11 @@ GOW(re_set_registers, vFppupp)
+@@ -1743,7 +1767,11 @@ GOW(re_set_registers, vFppupp)
  GOW(re_set_syntax, LFL)
  //DATAB(_res_hconf, 
  GO(__res_iclose, vFpi)
@@ -407,7 +487,7 @@ index 9d53f3a..e9ebb23 100644
  GO(__res_nclose, vFp)
  GO(__res_ninit, iFp)
  GO(res_nsearch, iFppiipi)
-@@ -1753,7 +1781,11 @@ GO(res_nsearch, iFppiipi)
+@@ -1757,7 +1785,11 @@ GO(res_nsearch, iFppiipi)
  #else
  GO(__res_randomid, uFv)
  #endif
