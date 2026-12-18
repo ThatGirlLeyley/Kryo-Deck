@@ -55,8 +55,12 @@ shared libraries, unmodified, in the APK assets under `x64libs/`.
 
 SNOW (Software Not On Windows) is Frost's name for its Wine layer. It carries
 an unmodified Wine 11.23 build for x86_64 Linux from the Kron4ek Wine-Builds
-project, pruned to the files needed to run Windows programs (bin/wine,
-bin/wineserver, lib/wine and share/wine/nls). Two string patches change the
+project, pruned to the smallest set that runs a console Windows program:
+bin/wine, bin/wineserver, the Wine system DLLs and programs that Windows
+needs for a prefix and a console (lib/wine/x86_64-windows), the matching
+Unix libraries (lib/wine/x86_64-unix: ntdll, win32u, ws2_32, dnsapi,
+mountmgr and the loader), share/wine/wine.inf, and the NLS files without
+icudtl.dat (share/wine/nls). Two string patches change the
 hard-coded /tmp wine server folder to a relative "ktmp" folder, because
 Android has no /tmp. Wine is free software under the LGPL-2.1-or-later.
 

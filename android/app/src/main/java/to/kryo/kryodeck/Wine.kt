@@ -169,7 +169,7 @@ object Wine {
 
     /**
      * Runs the tiny Windows console program through SNOW (Wine) with Box64
-     * and the shipped x86_64 glibc. First call extracts Wine (~300 MB) into
+     * and the shipped x86_64 glibc. First call extracts Wine (~51 MB) into
      * filesDir/kryoto/runtime/wine and makes the container prefix.
      */
     suspend fun runSnowTest(ctx: Context): String = withContext(Dispatchers.IO) {
