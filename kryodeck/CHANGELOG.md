@@ -2,6 +2,13 @@
 
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
+## Build 73
+- Games on your kryo.to account now have an **Install** button. Install asks kryo.to for the game's current release, gets a signed download link for this phone, downloads the file, and unpacks it into the Games folder. The game then shows under "On this phone" and Play starts it through Frost.
+- Install shows the download size as it goes, and has a **Cancel** button. A broken or cancelled install is removed and does not show in the Games list.
+- Unpacking works for `.zip` and `.7z` files. `.rar` is not supported yet and says so. Games that are only on other hosting sites (not on kryo.to's own file server) must still be downloaded in Kryoto Desktop.
+- Install uses the same checks as Kryoto Desktop: the account sign-in, and a proof of work when kryo.to asks for one.
+- Added Apache Commons Compress and XZ (Apache-2.0 / public domain) for `.7z`.
+
 ## Build 72
 - The Play button now starts a Windows game through Frost. Frost unpacks SNOW (Wine) and the x86_64 libraries on the first start (if Test SNOW was not run yet), makes the container prefix, then starts the game's first `.exe` the same way Test SNOW runs: `libbox64.so` runs `wine`, and `wine` runs the exe in the container prefix.
 - The Play button no longer waits for the `launch.sh` script, DXVK or the graphics drivers. Those are for Direct3D games and are not built yet. A Windows program that opens a console or window can start now.

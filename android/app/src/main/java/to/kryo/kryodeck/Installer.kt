@@ -1,0 +1,440 @@
+package to.kryo.kryodeck
+
+import android.content.Context
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.apache.commons.compress.archivers.sevenz.SevenZFile
+import org.json.JSONObject
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.security.MessageDigest
+import java.util.Base64
+import java.util.UUID
+import java.util.zip.ZipInputStream
+
+/**
+ * Install on the phone: takes a game from the kryo.to account and puts it in
+ * the Games folder.
+ *
+ * Steps (same as Kryoto Desktop does on the PC):
+ *   1. Ask kryo.to for the game's download list: /api/games/<slug>/downloads.
+ *   2. Pick the current release (`primary`, not archived). Only the link of
+ *      kryo.to's own file server (/api/download/v/<id>) is used; games that
+ *      are only on other hosting sites must be downloaded on the PC.
+ *   3. Ask kryo.to to make the link: POST /api/download/v/<id> with the
+ *      account cookie and this phone's install id. If kryo.to asks for a
+ *      proof of work (pow_required / pow_invalid), get a challenge from
+ *      /api/download/challenge and solve it.
+ *   4. Download the file, then unpack it (.zip or .7z) into
+ *      Games/<name>/. A hidden Games/.<name>.part folder holds the files
+ *      until the unpack is complete, so a broken install never shows up.
+ */
+object Installer {
+    data class Progress(val stage: String, val done: Long, val total: Long) {
+        fun text(): String = when {
+            stage == "download" && total > 0 -> "Downloading ${formatBytes(done)} / ${formatBytes(total)}"
+            stage == "download" -> "Downloading ${formatBytes(done)}"
+            else -> stage
+        }
+    }
+
+    private const val BASE = "https://kryo.to"
+    private const val PREFS = "kryodeck"
+    private const val KEY_INSTALL = "kryo_install_id"
+    private const val UA = "Mozilla/5.0 (Linux; Android) Kryodeck/0.1.0"
+    private const val API_TIMEOUT = 15000
+    private const val READ_TIMEOUT = 30000
+    private const val DOWNLOAD_TIMEOUT = 60000
+
+    /** Set by the Cancel button. Reset when an install starts. */
+    @Volatile
+    private var cancelled = false
+
+    fun cancel() {
+        cancelled = true
+    }
+
+    private fun checkCancel() {
+        if (cancelled || Thread.currentThread().isInterrupted) {
+            throw CancellationException("Install cancelled.")
+        }
+    }
+
+    private fun installId(ctx: Context): String {
+        val sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        var id = sp.getString(KEY_INSTALL, "") ?: ""
+        if (id.isEmpty()) {
+            id = UUID.randomUUID().toString()
+            sp.edit().putString(KEY_INSTALL, id).apply()
+        }
+        return id
+    }
+
+    private fun authHeaders(ctx: Context): MutableMap<String, String> {
+        val tok = KryotoAccount.token(ctx)
+        return mutableMapOf(
+            "Cookie" to "kryo_session=$tok",
+            "Authorization" to "Bearer $tok",
+        )
+    }
+
+    private fun open(
+        method: String,
+        url: String,
+        body: String?,
+        headers: Map<String, String>,
+        readTimeout: Int = READ_TIMEOUT,
+    ): HttpURLConnection {
+        val c = URL(url).openConnection() as HttpURLConnection
+        c.requestMethod = method
+        c.connectTimeout = API_TIMEOUT
+        c.readTimeout = readTimeout
+        c.instanceFollowRedirects = true
+        c.setRequestProperty("Accept", "*/*")
+        c.setRequestProperty("User-Agent", UA)
+        for ((k, v) in headers) c.setRequestProperty(k, v)
+        if (body != null) {
+            c.doOutput = true
+            c.setRequestProperty("Content-Type", "application/json")
+            c.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+        }
+        return c
+    }
+
+    private class Answer(val code: Int, val text: String)
+
+    private fun readAnswer(c: HttpURLConnection): Answer {
+        try {
+            val code = c.responseCode
+            val stream = if (code in 200..299) c.inputStream else c.errorStream
+            val text = stream?.bufferedReader()?.use { it.readText() } ?: ""
+            return Answer(code, text)
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    private fun parseJson(text: String): JSONObject? = try {
+        JSONObject(text)
+    } catch (e: Exception) {
+        null
+    }
+
+    private fun jsonString(j: JSONObject?, key: String): String {
+        val v = j?.optString(key) ?: ""
+        return if (v == "null") "" else v
+    }
+
+    private fun listing(ctx: Context, slug: String): JSONObject {
+        val url = "$BASE/api/games/" + URLEncoder.encode(slug, "UTF-8").replace("+", "%20") + "/downloads"
+        val a = readAnswer(open("GET", url, null, authHeaders(ctx)))
+        if (a.code == 401) throw Exception("kryo.to sign-in expired. Sign in again.")
+        if (a.code !in 200..299) {
+            val j = parseJson(a.text)
+            val msg = jsonString(j, "error").ifEmpty { jsonString(j, "message") }
+            throw Exception(msg.ifEmpty { "kryo.to answered ${a.code} for the download list." })
+        }
+        return parseJson(a.text) ?: throw Exception("kryo.to sent a download list this app cannot read.")
+    }
+
+    /** The current build: the non-archived release marked primary, else the first non-archived one. */
+    private fun pickRelease(listing: JSONObject): JSONObject? {
+        val arr = listing.optJSONArray("releases") ?: return null
+        val releases = (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
+            .filter { !it.optBoolean("archived", false) }
+        return releases.firstOrNull { it.optBoolean("primary", false) } ?: releases.firstOrNull()
+    }
+
+    /** The release's own kryo.to link (/api/download/v/<id>), or null when it only has mirror pages. */
+    private fun ownDownloadLink(release: JSONObject): String? {
+        val arr = release.optJSONArray("links") ?: return null
+        for (i in 0 until arr.length()) {
+            val u = arr.optJSONObject(i)?.optString("url") ?: ""
+            if (u.startsWith("/api/download/v/")) return u
+        }
+        return null
+    }
+
+    private fun mintError(code: Int, error: String, message: String, attested: String): String = when {
+        code == 401 -> "kryo.to sign-in expired. Sign in again."
+        code == 403 && error == "supporter_required" ->
+            message.ifEmpty { "kryo.to has turned off direct downloads for now." }
+        code == 403 && (error == "challenge_failed" || error == "challenge_required") && attested == "no_session" ->
+            "kryo.to does not know this sign-in. Sign in again."
+        code == 403 && (error == "challenge_failed" || error == "challenge_required") ->
+            "kryo.to asked for a browser check this app cannot pass. Try again later."
+        code == 403 && (error == "pow_required" || error == "pow_invalid") ->
+            "kryo.to did not take this phone's download proof. Try again."
+        code == 429 -> "Too many downloads started. Wait a moment."
+        code == 404 -> "This build is no longer on kryo.to's file server."
+        error.isNotEmpty() -> message.ifEmpty { "kryo.to refused the download link ($error)." }
+        else -> message.ifEmpty { "kryo.to answered $code." }
+    }
+
+    /** POST /api/download/v/<id>: asks kryo.to for a signed link, solving a proof of work when asked. */
+    private fun mint(ctx: Context, releaseId: String): String {
+        val install = installId(ctx)
+        val headers = authHeaders(ctx)
+        headers["x-kryo-install"] = install
+        var ans = readAnswer(open("POST", "$BASE/api/download/v/$releaseId", "{}", headers))
+        var json = parseJson(ans.text)
+        var tries = 0
+        while (ans.code == 403 && tries < 2) {
+            val err = jsonString(json, "error")
+            if (err != "pow_required" && err != "pow_invalid") break
+            tries++
+            checkCancel()
+            val challenge = readAnswer(open("GET", "$BASE/api/download/challenge", null, headers))
+            val cj = parseJson(challenge.text)
+            val nonce = jsonString(cj, "nonce")
+            val bits = cj?.optInt("bits", -1) ?: -1
+            if (challenge.code !in 200..299 || nonce.isEmpty() || bits < 0 || bits > 32) {
+                throw Exception("kryo.to sent a download check this app cannot answer.")
+            }
+            val proof = solveProof(nonce, bits)
+                ?: throw Exception("kryo.to sent a download check this app cannot answer.")
+            val h2 = HashMap(headers)
+            h2["x-kryo-pow"] = proof
+            ans = readAnswer(open("POST", "$BASE/api/download/v/$releaseId", "{}", h2))
+            json = parseJson(ans.text)
+        }
+        if (ans.code !in 200..299) {
+            throw Exception(
+                mintError(ans.code, jsonString(json, "error"), jsonString(json, "message"), jsonString(json, "attested"))
+            )
+        }
+        val link = jsonString(json, "url")
+        val u = try {
+            URL(link)
+        } catch (e: Exception) {
+            throw Exception("kryo.to did not send a download link.")
+        }
+        if (u.protocol != "https" || (u.host != "kryo.to" && !u.host.endsWith(".kryo.to"))) {
+            throw Exception("kryo.to sent a link that is not from Kryoto.")
+        }
+        return link
+    }
+
+    /** `<nonce>.<counter>` whose SHA-256 starts with `bits` zero bits. */
+    private fun solveProof(nonce: String, bits: Int): String? {
+        val md = MessageDigest.getInstance("SHA-256")
+        var counter = 0L
+        while (counter < (1L shl 36)) {
+            if ((counter and 0xFFFFL) == 0L) checkCancel()
+            val candidate = "$nonce.$counter"
+            md.reset()
+            val hash = md.digest(candidate.toByteArray(Charsets.UTF_8))
+            var zeros = 0
+            for (b in hash) {
+                zeros += Integer.numberOfLeadingZeros(b.toInt() and 0xFF) - 24
+                if (b.toInt() != 0) break
+            }
+            if (zeros >= bits) return candidate
+            counter++
+        }
+        return null
+    }
+
+    /** The file name inside a dl.kryo.to /d/<token> link: the token is base64url JSON with "n". */
+    private fun nameFromLink(link: String): String? {
+        return try {
+            val path = URL(link).path.split('/').filter { it.isNotEmpty() }
+            val i = path.indexOf("d")
+            if (i < 0 || i + 1 >= path.size) return null
+            val body = path[i + 1].substringBefore('.')
+            val json = JSONObject(String(Base64.getUrlDecoder().decode(body), Charsets.UTF_8))
+            json.optString("n").trim().takeIf { it.isNotEmpty() && it.length <= 255 }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private suspend fun download(
+        link: String,
+        dest: File,
+        report: suspend (Progress) -> Unit,
+    ) {
+        val c = open("GET", link, null, emptyMap(), DOWNLOAD_TIMEOUT)
+        try {
+            checkCancel()
+            val code = c.responseCode
+            if (code !in 200..299) {
+                val err = c.errorStream?.bufferedReader()?.use { it.readText() }?.trim()?.take(200).orEmpty()
+                throw Exception("The download from Kryoto failed ($code)." + if (err.isNotEmpty()) " $err" else "")
+            }
+            val total = c.contentLengthLong
+            val free = dest.parentFile?.usableSpace ?: Long.MAX_VALUE
+            if (total > 0 && free < total) {
+                throw Exception("Not enough free space: the file needs ${formatBytes(total)}.")
+            }
+            var done = 0L
+            var lastReport = 0L
+            c.inputStream.use { input ->
+                dest.outputStream().use { out ->
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        checkCancel()
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        out.write(buf, 0, n)
+                        done += n
+                        val now = System.currentTimeMillis()
+                        if (now - lastReport >= 250) {
+                            lastReport = now
+                            report(Progress("download", done, total))
+                        }
+                    }
+                }
+            }
+            if (total > 0 && done != total) {
+                throw Exception("The download stopped early (${formatBytes(done)} of ${formatBytes(total)}).")
+            }
+            report(Progress("download", done, if (total > 0) total else done))
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    private fun safeChild(dest: File, name: String): File {
+        val clean = name.replace('\\', '/').trimStart('/')
+        val root = dest.canonicalFile
+        val f = File(root, clean).canonicalFile
+        if (f != root && !f.path.startsWith(root.path + File.separator)) {
+            throw Exception("The archive has an unsafe file name: $name")
+        }
+        return f
+    }
+
+    private suspend fun unzip(archive: File, dest: File) {
+        ZipInputStream(archive.inputStream().buffered()).use { zip ->
+            var e = zip.nextEntry
+            while (e != null) {
+                checkCancel()
+                val out = safeChild(dest, e.name)
+                if (e.isDirectory) {
+                    out.mkdirs()
+                } else {
+                    out.parentFile?.mkdirs()
+                    out.outputStream().use { o -> zip.copyTo(o, 64 * 1024) }
+                }
+                e = zip.nextEntry
+            }
+        }
+    }
+
+    private suspend fun unzip7z(archive: File, dest: File) {
+        SevenZFile(archive).use { sz ->
+            var entry = sz.nextEntry
+            while (entry != null) {
+                checkCancel()
+                val out = safeChild(dest, entry.name)
+                if (entry.isDirectory) {
+                    out.mkdirs()
+                } else {
+                    out.parentFile?.mkdirs()
+                    out.outputStream().use { o ->
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            val n = sz.read(buf)
+                            if (n < 0) break
+                            o.write(buf, 0, n)
+                        }
+                    }
+                }
+                entry = sz.nextEntry
+            }
+        }
+    }
+
+    private fun safeName(s: String): String =
+        s.trim().replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_").trim('.').take(80)
+
+    private suspend fun firstMagic(file: File): String {
+        val b = ByteArray(6)
+        val n = try {
+            file.inputStream().use { it.read(b) }
+        } catch (e: Exception) {
+            -1
+        }
+        if (n < 4) return ""
+        val hex = (0 until n).joinToString(" ") { "%02X".format(b[it]) }
+        return when {
+            hex.startsWith("50 4B 03 04") || hex.startsWith("50 4B 05 06") -> "zip"
+            hex.startsWith("37 7A BC AF 27 1C") -> "7z"
+            else -> ""
+        }
+    }
+
+    /**
+     * Downloads and unpacks one game into Games/<name>/.
+     * Returns the folder name, or throws with a short message.
+     */
+    suspend fun install(
+        ctx: Context,
+        slug: String,
+        title: String,
+        onProgress: (Progress) -> Unit,
+    ): String = withContext(Dispatchers.IO) {
+        cancelled = false
+        val report: suspend (Progress) -> Unit = { p ->
+            withContext(Dispatchers.Main) { onProgress(p) }
+        }
+        val cacheDir = File(ctx.cacheDir, "install")
+        cacheDir.mkdirs()
+        val partArchive = File(cacheDir, "download.part")
+        val gamesDir = Games.folder(ctx)
+        val folderName = safeName(title).ifEmpty { safeName(slug) }
+        val partDir = File(gamesDir, ".$folderName.part")
+        try {
+            report(Progress("Checking kryo.to...", 0, 0))
+            val list = listing(ctx, slug)
+            val release = pickRelease(list)
+                ?: throw Exception("This game has no download on kryo.to right now.")
+            val own = ownDownloadLink(release)
+                ?: throw Exception("This game is only on other hosting sites. Download it in Kryoto Desktop.")
+            val rid = release.optString("id").trim()
+            if (rid.isEmpty() || !rid.all { it.isDigit() }) {
+                throw Exception("kryo.to sent a release without an ID.")
+            }
+            report(Progress("Getting the download link...", 0, 0))
+            val link = mint(ctx, rid)
+            val name = nameFromLink(link) ?: "$folderName.zip"
+            if (partArchive.exists()) partArchive.delete()
+            download(link, partArchive, report)
+            val kind = firstMagic(partArchive)
+            val lower = name.lowercase()
+            report(Progress("Unpacking $name...", 0, 0))
+            if (partDir.exists()) partDir.deleteRecursively()
+            partDir.mkdirs()
+            when (kind) {
+                "zip" -> unzip(partArchive, partDir)
+                "7z" -> unzip7z(partArchive, partDir)
+                else -> {
+                    val why = when {
+                        lower.endsWith(".rar") -> "RAR is not supported yet. Download it in Kryoto Desktop."
+                        lower.endsWith(".zip") || lower.endsWith(".7z") -> "The download is not a valid ${lower.substringAfterLast('.')} file."
+                        else -> "Only .zip and .7z files can be unpacked. This file is $name."
+                    }
+                    throw Exception(why)
+                }
+            }
+            val target = File(gamesDir, folderName)
+            if (target.exists()) target.deleteRecursively()
+            if (!partDir.renameTo(target)) {
+                throw Exception("Could not move the unpacked game into the Games folder.")
+            }
+            report(Progress("Installed as Games/$folderName", 0, 0))
+            folderName
+        } finally {
+            try {
+                if (partArchive.exists()) partArchive.delete()
+            } catch (_: Exception) {}
+            try {
+                if (partDir.exists()) partDir.deleteRecursively()
+            } catch (_: Exception) {}
+        }
+    }
+}

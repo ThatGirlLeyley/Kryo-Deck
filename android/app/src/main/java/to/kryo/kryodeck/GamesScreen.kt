@@ -35,6 +35,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 private val MUTED = Color(0xFF8C8C8C)
@@ -60,6 +62,12 @@ fun GamesScreen(ctx: Context) {
     var signIn by remember { mutableStateOf<DeviceSignIn?>(null) }
     var signInBusy by remember { mutableStateOf(false) }
     var signInError by remember { mutableStateOf<String?>(null) }
+
+    // Install from the kryo.to account into the Games folder
+    var installingSlug by remember { mutableStateOf<String?>(null) }
+    var installProgress by remember { mutableStateOf("") }
+    var installMsg by remember { mutableStateOf<String?>(null) }
+    var installJob by remember { mutableStateOf<Job?>(null) }
 
     fun loadFolder() {
         scope.launch { games = Games.scan(ctx) }
@@ -156,8 +164,7 @@ fun GamesScreen(ctx: Context) {
         Text("On your kryo.to account", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
 
         if (!signedIn) {
-            Text(
-                "Sign in to see the games on your kryo.to account here.",
+                                    Text("Sign in to see the games on your kryo.to account here. Signed-in games can be installed to this phone with Install.",
                 fontSize = 13.sp,
                 color = MUTED,
                 modifier = Modifier.padding(top = 2.dp, bottom = 8.dp),
@@ -272,9 +279,60 @@ fun GamesScreen(ctx: Context) {
                                 fontSize = 13.sp,
                                 color = MUTED,
                             )
+                            if (installingSlug == g.slug) {
+                                Row(
+                                    Modifier.padding(top = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    CircularProgressIndicator(Modifier.width(14.dp).height(14.dp), strokeWidth = 2.dp)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(installProgress, fontSize = 13.sp, color = MUTED)
+                                }
+                            }
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        if (installingSlug == g.slug) {
+                            OutlinedButton(onClick = {
+                                Installer.cancel()
+                                installJob?.cancel()
+                            }) { Text("Cancel") }
+                        } else {
+                            OutlinedButton(
+                                enabled = installingSlug == null,
+                                onClick = {
+                                    installingSlug = g.slug
+                                    installMsg = null
+                                    installProgress = "Starting..."
+                                    installJob = scope.launch {
+                                        try {
+                                            val folder = Installer.install(ctx, g.slug, g.title) { p ->
+                                                installProgress = p.text()
+                                            }
+                                            installMsg = "Installed ${g.title} into Games/$folder."
+                                            loadFolder()
+                                        } catch (e: CancellationException) {
+                                            installMsg = "Install of ${g.title} was cancelled."
+                                        } catch (e: Exception) {
+                                            installMsg = "Install of ${g.title} failed: ${e.message ?: e.javaClass.simpleName}"
+                                        } finally {
+                                            installingSlug = null
+                                            installJob = null
+                                            installProgress = ""
+                                        }
+                                    }
+                                },
+                            ) { Text("Install") }
                         }
                     }
                 }
+            }
+            installMsg?.let {
+                Text(
+                    it,
+                    fontSize = 13.sp,
+                    color = Color(0xFFF5F5F5),
+                    modifier = Modifier.padding(top = 8.dp),
+                )
             }
         }
 

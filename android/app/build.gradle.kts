@@ -101,4 +101,7 @@ dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
     // QR scanning for Kryoto Desktop's kryoto://pair code.
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
+    // Install from kryo.to: unpack .7z game files (Apache-2.0; xz is needed for LZMA/LZMA2).
+    implementation("org.apache.commons:commons-compress:1.27.1")
+    implementation("org.tukaani:xz:1.10")
 }
