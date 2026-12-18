@@ -2,6 +2,13 @@
 
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
+## Build 71
+- Fixed the next SNOW crash. Wine maps each PE file (for example `ntdll.dll`) from the app folder, writes the relocations, then asks for read+execute on the `.text` section. On Android 10+ with targetSdk 29+, SELinux says no to `PROT_EXEC` on a private file mapping that was written to (`execmod`). That `mprotect` fails with `EACCES`, so the pages stay read+write. The first call into `ntdll.dll` then faults at `LdrInitializeThunk`.
+- Box64 now handles this in `my_mprotect` (Android patch item 7). When `mprotect` with `PROT_EXEC` fails with `EACCES`, it retries without `PROT_EXEC`. Box64 runs guest code with its own JIT, so the guest pages only need to be readable. Box64 still records the guest protection as read+execute, so the JIT accepts the code.
+- From build 70: glibc `struct sigaction` layout fix for Box64 on Android.
+- From build 69: Test SNOW with Debug log On runs the wineserver call-skip probe before the normal run.
+- From build 66: Settings has "Join Discord" and "Support on Ko-fi" buttons.
+
 ## Build 70
 - Fixed the `wineserver` crash in `init_first_thread`. Box64 on Android read `struct sigaction` with the Android C library layout, but the glibc x86_64 Wine programs use the glibc layout. Box64 then took the signal mask (0x110016007) as the signal handler address. When a signal came, Box64 jumped to that address and looped on SIGSEGV.
 - The bundled Box64 now uses the glibc `struct sigaction` layout on Android and converts the signal mask between glibc (1024 bits) and the Android C library (64 bits). This is in `box64/android.patch`.

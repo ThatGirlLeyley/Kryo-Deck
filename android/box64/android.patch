@@ -296,7 +296,7 @@ index 2f393b5..98743a6 100644
  	GO(epoll_ctl, iFiiip_t) \
  	GO(semctl, iFiiiN_t) \
 diff --git a/src/wrapped/wrappedlibc.c b/src/wrapped/wrappedlibc.c
-index 0bcad22..031bff0 100644
+index 0bcad22..05aadd6 100644
 --- a/src/wrapped/wrappedlibc.c
 +++ b/src/wrapped/wrappedlibc.c
 @@ -4146,8 +4146,109 @@ void InitCpuModel()
@@ -409,6 +409,46 @@ index 0bcad22..031bff0 100644
  }
  #else
  EXPORT const unsigned short int *my___ctype_b;
+@@ -4696,6 +4797,28 @@ EXPORT int my_munmap(x64emu_t* emu, void* addr, size_t length)
+     return ret;
+ }
+ 
++#ifdef ANDROID
++// Android 10+ (targetSdk 29+) refuses PROT_EXEC on a private file mapping that
++// was written to (SELinux execmod) and on the brk heap (execheap). Wine maps its
++// PE images from app files, writes relocations into them, then mprotects .text
++// to RX; that call fails with EACCES and the page stays RW. Box64 runs guest
++// code with the dynarec, so the host page only has to be readable: retry the
++// host mprotect without PROT_EXEC, and still record the guest protection that
++// was asked for. The read-only host page catches writes the same way a normal
++// RX page does.
++static int k_mprotect_exec_fallback(void* addr, size_t len, int prot)
++{
++    int saved_errno = errno;
++    int ret = mprotect(addr, len, prot & ~PROT_EXEC);
++    if(ret) {
++        errno = saved_errno;
++        return -1;
++    }
++    printf_log(LOG_INFO, "mprotect(%p, 0x%lx, 0x%x): PROT_EXEC denied by SELinux, set without exec\n", addr, (unsigned long)len, prot);
++    return 0;
++}
++#endif
++
+ EXPORT int my_mprotect(x64emu_t* emu, void *addr, unsigned long len, int prot)
+ {
+     #ifdef DYNAREC
+@@ -4709,6 +4832,10 @@ EXPORT int my_mprotect(x64emu_t* emu, void *addr, unsigned long len, int prot)
+     uintptr_t start = (uintptr_t)addr;
+     if(box64_pagesize == X86_PAGE_SIZE) {
+         int ret = mprotect(addr, len, prot);
++#ifdef ANDROID
++        if(ret && (prot & PROT_EXEC) && errno == EACCES)
++            ret = k_mprotect_exec_fallback(addr, len, prot);
++#endif
+         if(!ret && len) {
+             updateProtection(start, len, prot);
+             setGuestProtection(start, len, prot, 0);
 diff --git a/src/wrapped/wrappedlibc_private.h b/src/wrapped/wrappedlibc_private.h
 index 4ae8ab6..51a6dde 100644
 --- a/src/wrapped/wrappedlibc_private.h

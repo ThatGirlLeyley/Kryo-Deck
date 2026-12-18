@@ -28,6 +28,12 @@ git -C src checkout -q FETCH_HEAD
 #     bionic layout (flags first). my_sigaction then read the signal mask (0x110016007 in
 #     wineserver) as the handler address, so wineserver looped on SIGSEGV in any signal.
 #     Use the glibc layout on Android and convert the mask to bionic's 64-bit sigset_t.
+#  7. wrappedlibc my_mprotect: Android 10+ (targetSdk 29+) refuses PROT_EXEC on a private
+#     file mapping that was written to (SELinux execmod) and on the brk heap (execheap).
+#     Wine maps its PE images from app files, writes relocations, then mprotects .text to
+#     RX; that fails with EACCES and the pages stay RW, so the first call into ntdll.dll
+#     faults. The dynarec does not execute guest pages, so on EACCES retry the host
+#     mprotect without PROT_EXEC and keep the guest protection Box64 records.
 #  v0.4.5-2 brought upstream's improved 16 KB page size handling, needed for Wine
 #  on phones whose kernel uses 16 KB pages (Pixel 8a). The pinned commit is after
 #  v0.4.5-2 and adds the ARM64 code-cache fixes made up to 18 Dec 2026.
