@@ -65,8 +65,8 @@ class MainActivity : ComponentActivity() {
         setContent { App() }
     }
 
-    // D-pad left/right changes tab, but only when no button on the page has focus:
-    // then the D-pad moves focus between buttons as normal.
+    // D-pad left/right changes tab only when no button on the page has focus;
+    // with focus on a button, the D-pad moves focus between buttons as normal.
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
             val dir = when (event.keyCode) {
