@@ -27,6 +27,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -64,7 +65,9 @@ fun StoreScreen(ctx: Context) {
 
     Box(modifier = Modifier.fillMaxSize()) {
         AndroidView(
-            modifier = Modifier.fillMaxSize(),
+            // Keep the web view inside its own clipped layer so it cannot draw
+            // over the header and tab row above the pager.
+            modifier = Modifier.fillMaxSize().graphicsLayer { clip = true },
             factory = { ctx ->
                 WebView(ctx).apply {
                     settings.javaScriptEnabled = true

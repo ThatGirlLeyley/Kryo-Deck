@@ -48,6 +48,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -348,27 +350,31 @@ fun MainScreen(
     DisposableEffect(Unit) { onDispose { MainActivity.onHorizontal = null } }
 
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-            KryoBrand(subtitle = device.name.uppercase())
-        }
-        HorizontalDivider()
-        Row(Modifier.fillMaxWidth()) {
-            tabs.forEachIndexed { i, name ->
-                Box(
-                    Modifier.weight(1f).clickable {
-                        scope.launch { pager.animateScrollToPage(i) }
-                    }.padding(vertical = 12.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        name,
-                        fontWeight = if (pager.currentPage == i) FontWeight.Bold else FontWeight.Normal,
-                        color = if (pager.currentPage == i) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+        // Header and tabs sit in their own layer above the pages: a WebView (Store)
+        // draws in its own surface and can otherwise paint over them.
+        Column(Modifier.fillMaxWidth().zIndex(1f)) {
+            Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                KryoBrand(subtitle = device.name.uppercase())
+            }
+            HorizontalDivider()
+            Row(Modifier.fillMaxWidth()) {
+                tabs.forEachIndexed { i, name ->
+                    Box(
+                        Modifier.weight(1f).clickable {
+                            scope.launch { pager.animateScrollToPage(i) }
+                        }.padding(vertical = 12.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            name,
+                            fontWeight = if (pager.currentPage == i) FontWeight.Bold else FontWeight.Normal,
+                            color = if (pager.currentPage == i) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
+            HorizontalDivider()
         }
-        HorizontalDivider()
 
         if (update != null) {
             Card(
@@ -392,9 +398,10 @@ fun MainScreen(
             }
         }
 
+        Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
         HorizontalPager(
             state = pager,
-            modifier = Modifier.weight(1f).fillMaxWidth().onFocusChanged { contentFocused = it.hasFocus },
+            modifier = Modifier.fillMaxSize().onFocusChanged { contentFocused = it.hasFocus },
         ) { page ->
             when (page) {
                 0 -> StatsScreen(ctx)
@@ -418,6 +425,7 @@ fun MainScreen(
                     onPickDevice = { onDevice(it.id) },
                 )
             }
+        }
         }
 
         HorizontalDivider()
