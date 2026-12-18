@@ -15,6 +15,17 @@ android {
         // CI passes the workflow run number, so every build is newer than the last.
         versionCode = System.getenv("KRYODECK_VERSION_CODE")?.toIntOrNull() ?: 1
         versionName = "0.1.0"
+        ndk {
+            // The runtime (Box64, and later Wine) is arm64 only.
+            abiFilters += "arm64-v8a"
+        }
+    }
+
+    packaging {
+        jniLibs {
+            // Extract native libs to the native library folder so Box64 can be executed.
+            useLegacyPackaging = true
+        }
     }
 
     // One fixed key for every build. CI writes android/kryodeck.keystore from the

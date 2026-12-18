@@ -75,7 +75,11 @@ What it does now (v0.1, skeleton):
   Box64, DXVK and the chosen driver. The runtime parts (Wine, Box64, DXVK,
   drivers, launcher script) are not in the app yet, so Play says what is
   missing. Stop ends the started process. The optional **GameNative add-on**
-  implements the same interface and is not installed yet.
+  implements the same interface and is not installed yet. **Box64** (MIT,
+  v0.4.4) is now bundled in the APK as `lib/arm64-v8a/libbox64.so` (built
+  from source with `android/box64/build-box64-android.sh`); Settings > Kryoto
+  player has a "Test Box64" button that runs a tiny x86_64 test program from
+  the APK. Needs Android 9 or newer. Wine, DXVK and drivers are still to do.
 - **Cleanup (code kept, tab hidden for now):** pick a folder with Android's
   folder picker, scan for junk, delete ticked items after a confirm screen,
   and keep a short history. The Cleanup tab was replaced by the Store tab;

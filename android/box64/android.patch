@@ -1,0 +1,85 @@
+diff --git a/src/libtools/threads.c b/src/libtools/threads.c
+index 04d3278..eec602c 100644
+--- a/src/libtools/threads.c
++++ b/src/libtools/threads.c
+@@ -416,7 +416,7 @@ EXPORT int my_pthread_attr_getguardsize(x64emu_t* emu, pthread_attr_t* attr, siz
+ }
+ EXPORT int my_pthread_attr_getinheritsched(x64emu_t* emu, pthread_attr_t* attr, int* sched)
+ {
+-#ifndef TERMUX
++#if !defined(TERMUX) && !defined(ANDROID)
+ 	(void)emu;
+ 	PTHREAD_ATTR_ALIGN(attr);
+ 	return pthread_attr_getinheritsched(PTHREAD_ATTR(attr), sched);
+@@ -526,7 +526,7 @@ EXPORT int my_pthread_attr_setguardsize(x64emu_t* emu, pthread_attr_t* attr, siz
+ }
+ EXPORT int my_pthread_attr_setinheritsched(x64emu_t* emu, pthread_attr_t* attr, int sched)
+ {
+-#ifndef TERMUX
++#if !defined(TERMUX) && !defined(ANDROID)
+ 	(void)emu;
+ 	PTHREAD_ATTR_ALIGN(attr);
+ 	int ret = pthread_attr_setinheritsched(PTHREAD_ATTR(attr), sched);
+@@ -1038,7 +1038,7 @@ EXPORT int my_pthread_mutexattr_getkind_np(x64emu_t* emu, my_mutexattr_t *attr,
+ }
+ EXPORT int my_pthread_mutexattr_getprotocol(x64emu_t* emu, my_mutexattr_t *attr, void* p)
+ {
+-#ifndef TERMUX
++#if !defined(TERMUX) && !defined(ANDROID)
+ 	(void)emu;
+ 	my_mutexattr_t mattr = {0};
+ 	mattr.x86 = attr->x86;
+@@ -1102,7 +1102,7 @@ EXPORT int my_pthread_mutexattr_setprioceiling(x64emu_t* emu, my_mutexattr_t *at
+ }
+ EXPORT int my_pthread_mutexattr_setprotocol(x64emu_t* emu, my_mutexattr_t *attr, int p)
+ {
+-#ifndef TERMUX
++#if !defined(TERMUX) && !defined(ANDROID)
+ 	(void)emu;
+ 	my_mutexattr_t mattr = {0};
+ 	mattr.x86 = attr->x86;
+diff --git a/src/steam.c b/src/steam.c
+index 4a0323a..0ca8ecd 100644
+--- a/src/steam.c
++++ b/src/steam.c
+@@ -4,7 +4,9 @@
+ #include <sys/wait.h>
+ #include <unistd.h>
+ #include <errno.h>
++#ifndef ANDROID
+ #include <glob.h>
++#endif
+ #include <unistd.h>
+ 
+ #include "debug.h"
+@@ -15,6 +17,7 @@
+ #define MAX_PATH 4096
+ #endif
+ 
++#ifndef ANDROID
+ static void create_lib_symlink(const char* lib)
+ {
+     char file[MAX_PATH] = {0};
+@@ -62,6 +65,10 @@ static void create_libs_symlink(const char* folder)
+     }
+ }
+ 
++#else
++static void create_libs_symlink(const char* folder) { (void)folder; }
++#endif
++
+ void pressure_vessel(int argc, const char** argv, int nextarg, const char* prog)
+ {
+     // skip all the parameter, but parse some of them
+diff --git a/src/wrapped/generated/functions_list.txt b/src/wrapped/generated/functions_list.txt
+index 47f4c0d..1296534 100644
+--- a/src/wrapped/generated/functions_list.txt
++++ b/src/wrapped/generated/functions_list.txt
+@@ -4224,6 +4224,7 @@
+ #() iFEpuvvppp -> iFEpuppp
+ wrappedalure:
+ wrappedalut:
++wrappedandroidshmem:
+ wrappedanl:
+ wrappedatk:
+ - vFp:

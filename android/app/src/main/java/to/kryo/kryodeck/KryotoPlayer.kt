@@ -82,7 +82,8 @@ object KryotoPlayer : GamePlayer {
         val wine = File(rt, "wine")
         if (!wine.isDirectory || wine.list()?.isEmpty() != false) missing.add("Wine")
         val box64 = File(rt, "box64")
-        if (!box64.isFile && (box64.list()?.isEmpty() != false)) missing.add("Box64")
+        // Box64 can come from the APK native libs (libbox64.so) or the runtime folder.
+        if (!box64.isFile && !Box64.isPresent(ctx)) missing.add("Box64")
         val dxvk = File(rt, "dxvk")
         if (!dxvk.isDirectory || dxvk.list()?.isEmpty() != false) missing.add("DXVK")
         val drivers = File(rt, "drivers")

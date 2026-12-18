@@ -532,6 +532,34 @@ fun SettingsScreen(
             fontSize = 13.sp,
             color = MaterialTheme.colorScheme.primary,
         )
+        Text(
+            "Box64: " + (if (Box64.isPresent(ctx)) "in the APK (libbox64.so)" else "not in this install"),
+            fontSize = 13.sp,
+            color = MaterialTheme.colorScheme.primary,
+        )
+        var boxTest by remember { mutableStateOf<String?>(null) }
+        var boxTesting by remember { mutableStateOf(false) }
+        val testScope = rememberCoroutineScope()
+        OutlinedButton(
+            enabled = !boxTesting,
+            onClick = {
+                boxTesting = true
+                boxTest = null
+                testScope.launch {
+                    boxTest = Box64.runTest(ctx)
+                    boxTesting = false
+                }
+            },
+        ) { Text(if (boxTesting) "Running Box64 test..." else "Test Box64 (run a tiny x86_64 program)") }
+        if (boxTest != null) {
+            Text(
+                boxTest ?: "",
+                fontFamily = FontFamily.Monospace,
+                fontSize = 12.sp,
+                color = if ((boxTest ?: "").contains("KRYODECK BOX64 TEST OK")) MaterialTheme.colorScheme.primary else Color(0xFFFF6B6B),
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        }
         Spacer(Modifier.height(6.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             OutlinedButton(onClick = {
