@@ -28,6 +28,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -342,6 +343,12 @@ fun MainScreen(
             }
         }
     }
+    var showChangelog by remember { mutableStateOf(false) }
+    // Show the changelog for the new build(s) first, then install.
+    val askInstall: () -> Unit = {
+        val found = update?.takeIf { it.versionCode > buildNumber }
+        if (found != null && found.notes.isNotBlank()) showChangelog = true else installUpdate()
+    }
     val useController = inputMode == InputMode.CONTROLLER || controllerOn
     var contentFocused by remember { mutableStateOf(false) }
     LaunchedEffect(contentFocused) {
@@ -399,7 +406,7 @@ fun MainScreen(
                             color = if (updateError != null) Color(0xFFFF6B6B) else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    Button(onClick = installUpdate) { Text("Update now") }
+                    Button(onClick = askInstall) { Text("Update now") }
                 }
             }
         }
@@ -424,7 +431,7 @@ fun MainScreen(
                     updateError = updateError,
                     downloadedApk = downloadedApk,
                     onCheck = checkUpdate,
-                    onInstall = installUpdate,
+                    onInstall = askInstall,
                     onOpenInstaller = {
                         downloadedApk?.let { apk -> Updater.lastError = Updater.openSystemInstaller(ctx, apk) }
                     },
@@ -433,6 +440,30 @@ fun MainScreen(
                 )
             }
         }
+        }
+
+        val changelogFor = update?.takeIf { showChangelog && it.versionCode > buildNumber && it.notes.isNotBlank() }
+        if (changelogFor != null) {
+            AlertDialog(
+                onDismissRequest = { showChangelog = false },
+                title = { Text("What's new in build ${changelogFor.versionCode}") },
+                text = {
+                    SelectionContainer {
+                        Column(Modifier.verticalScroll(rememberScrollState())) {
+                            Text(changelogFor.notes, fontSize = 13.sp)
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(onClick = {
+                        showChangelog = false
+                        installUpdate()
+                    }) { Text("Install update") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showChangelog = false }) { Text("Later") }
+                },
+            )
         }
 
         HorizontalDivider()

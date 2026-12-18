@@ -30,7 +30,8 @@ import java.net.URL
 object Updater {
     private const val RELEASE = "https://api.github.com/repos/blankedblaze-a11y/Kryo-Deck/releases/tags/kryodeck-beta"
 
-    data class Info(val versionCode: Int, val apkUrl: String)
+    /** versionCode and APK of a newer release, plus its changelog entries for builds newer than ours. */
+    data class Info(val versionCode: Int, val apkUrl: String, val notes: String = "")
 
     /** Last update error, shown in Settings. Cleared when a new update starts. */
     @Volatile
@@ -61,9 +62,11 @@ object Updater {
             }
             if (conn.responseCode != 200) return@withContext null
             val json = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
-            val vc = Regex("versionCode=(\\d+)").find(json.optString("body"))
+            val body = json.optString("body")
+            val vc = Regex("versionCode=(\\d+)").find(body)
                 ?.groupValues?.get(1)?.toIntOrNull() ?: return@withContext null
-            if (vc <= installedVersionCode(ctx)) return@withContext null
+            val installed = installedVersionCode(ctx)
+            if (vc <= installed) return@withContext null
 
             val assets = json.optJSONArray("assets") ?: return@withContext null
             val wanted = if (BuildConfig.DRIVER_ID == "deckerd") "kryodeck.apk" else "kryodeck-Garden.apk"
@@ -72,10 +75,32 @@ object Updater {
                 val a = assets.getJSONObject(i)
                 if (a.optString("name") == wanted) url = a.optString("browser_download_url")
             }
-            url?.let { Info(vc, it) }
+            url?.let { Info(vc, it, notesSince(body, installed)) }
         } catch (e: Exception) {
             null
         }
+    }
+
+    /** Changelog sections from the release body for builds newer than [installed], newest kept in order. */
+    private fun notesSince(body: String, installed: Int): String {
+        val start = body.indexOf("# Kryodeck Android changelog")
+        if (start < 0) return ""
+        val out = ArrayList<String>()
+        var include = false
+        for (line in body.substring(start).lines().drop(1)) {
+            val build = Regex("^## Build (\\d+)").find(line.trim())
+            if (build != null) {
+                include = (build.groupValues[1].toIntOrNull() ?: 0) > installed
+                if (include) out.add(line.trim())
+                continue
+            }
+            if (line.startsWith("## ") || line.startsWith("# ")) {
+                include = false
+                continue
+            }
+            if (include) out.add(line)
+        }
+        return out.joinToString("\n").trim()
     }
 
     suspend fun downloadAndInstall(ctx: Context, info: Info): String = withContext(Dispatchers.IO) {

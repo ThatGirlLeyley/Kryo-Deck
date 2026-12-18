@@ -2,6 +2,10 @@
 
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
+## Build 61
+- In-app update now shows a small "What's new" pop-up with the changelog before installing. The pop-up text can be selected and copied.
+- GitHub release notes include this changelog.
+
 ## Build 59
 - SNOW test output tidied. The default quiet path shows only the result and the last Wine error lines.
 
