@@ -48,6 +48,8 @@ fun GamesScreen(ctx: Context) {
 
     // Games folder
     var games by remember { mutableStateOf<List<DeviceGame>?>(null) }
+    var busyPlay by remember { mutableStateOf<String?>(null) }
+    var playMsg by remember { mutableStateOf<String?>(null) }
 
     // kryo.to account
     var signedIn by remember { mutableStateOf(KryotoAccount.isSignedIn(ctx)) }
@@ -282,6 +284,9 @@ fun GamesScreen(ctx: Context) {
 
         // ---------- Games folder ----------
         Text("On this phone", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+        playMsg?.let {
+            Text(it, fontSize = 13.sp, color = Color(0xFFF5F5F5), modifier = Modifier.padding(bottom = 4.dp))
+        }
         Text(
             "Games folder: ${folder.path}",
             fontSize = 12.sp,
@@ -336,12 +341,38 @@ fun GamesScreen(ctx: Context) {
                         Spacer(Modifier.width(8.dp))
                         Text(formatBytes(g.sizeBytes), fontSize = 14.sp, color = MUTED)
                     }
+                    val playable = PlayableGame(g.key, g.title, g.kind, java.io.File(folder, g.key))
                     Text(
-                        "${g.kind.label}  ·  Can play with: ${g.kind.canPlay}",
+                        "${g.kind.label}  ·  Can play with: ${Players.summary(ctx, playable)}",
                         fontSize = 13.sp,
                         color = MUTED,
                         modifier = Modifier.padding(top = 2.dp),
                     )
+                    // Ask the picked player through the small interface: canPlay, play, stop.
+                    val player = Players.pick(ctx, playable)
+                    if (player != null) {
+                        val settings = PlaySettings(
+                            graphicsDriver = if (g.turnip) "Turnip" else "Phone driver",
+                        )
+                        Row(
+                            Modifier.fillMaxWidth().padding(top = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            OutlinedButton(
+                                enabled = busyPlay == null,
+                                onClick = {
+                                    busyPlay = g.key
+                                    playMsg = null
+                                    scope.launch {
+                                        val err = if (player.canPlay(playable)) player.play(ctx, playable, settings)
+                                        else "This player cannot run this game."
+                                        busyPlay = null
+                                        playMsg = (err ?: "Started in ${player.name}.") + "  [${g.title}]"
+                                    }
+                                },
+                            ) { Text(if (busyPlay == g.key) "Starting..." else "Play (${player.name})") }
+                        }
+                    }
                     // Turnip is the open Vulkan driver for Adreno GPUs. The choice is
                     // saved per game now and will be handed to the player later.
                     Row(
@@ -364,8 +395,9 @@ fun GamesScreen(ctx: Context) {
         Spacer(Modifier.height(16.dp))
         HorizontalDivider()
         Text(
-            "Players are not wired up yet. Kryoto Desktop is the default way to play. " +
-                "GameNative (maybe an Android recomp launcher) will be an optional add-on download.",
+            "Kryoto player is the built-in player and works like Winlator: a Wine container on the phone " +
+                "with Box64, DXVK and a phone driver or Turnip. GameNative is an optional add-on, not required. " +
+                "Neither player is built yet.",
             fontSize = 13.sp,
             color = MUTED,
             modifier = Modifier.padding(top = 10.dp, bottom = 8.dp),
