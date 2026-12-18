@@ -73,13 +73,18 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release delete kryodeck-beta --yes --cleanup-tag 2>/dev/null || true
+          {
+            echo "versionCode=${{ github.run_number }}"
+            echo
+            echo "Kryodeck 0.1 beta build ${{ github.run_number }}, built from main."
+            echo "Phone build codenames, one per driver set:"
+            echo "- kryodeck.apk = DECKERD (Phone GPU driver: Mali, on-device)"
+            echo "- kryodeck-Garden.apk = Garden (Handheld driver for other handhelds)"
+            echo "Installed copies offer the update for their own codename in Settings or with the Update button."
+            echo
+            cat kryodeck/CHANGELOG.md
+          } > android/out/release-notes.md
           gh release create kryodeck-beta android/out/kryodeck.apk android/out/kryodeck-Garden.apk \
             --prerelease \
             --title "Kryodeck beta (build ${{ github.run_number }})" \
-            --notes "versionCode=${{ github.run_number }}
-
-          Kryodeck 0.1 beta build ${{ github.run_number }}, built from main.
-          Phone build codenames, one per driver set:
-          - kryodeck.apk = DECKERD (Phone GPU driver: Mali, on-device)
-          - kryodeck-Garden.apk = Garden (Handheld driver for other handhelds)
-          Installed copies offer the update for their own codename in Settings or with the Update button."
+            --notes-file android/out/release-notes.md

@@ -1,0 +1,37 @@
+# Kryodeck Android changelog
+
+Newest first. This file also appears at the bottom of each beta release on GitHub.
+
+## Build 59
+- SNOW test output tidied. The default quiet path shows only the result and the last Wine error lines.
+
+## Build 58
+- New `Debug log: On/Off` switch under Test SNOW. Off by default: Wine and Box64 logs are off and the output is short. On: full verbose logs.
+
+## Build 57
+- Test SNOW stops old `wine` / `wineserver` processes from earlier runs before it starts.
+- Test SNOW shows Wine server, process and module steps when Debug log is On.
+
+## Build 56
+- Test output (Box64, glibc, SNOW) can be selected and copied with a long press.
+
+## Build 55
+- Fixed Test SNOW dropping output after 20,000 characters. It now checks the whole output for the OK line.
+
+## Build 54
+- Test SNOW shows Wine error messages and the Box64 log when it fails.
+
+## Build 53
+- Box64 upgraded to v0.4.5-2 (includes 16 KB page size handling).
+- Test SNOW shows the phone page size.
+
+## Build 52
+- DECKERD lists phones only. Garden lists handhelds only.
+- Device detection and saved device choices stay inside the same build.
+
+## Build 51
+- Box64 now gives Wine the glibc libc functions that Android's bionic libc lacks (`__errno_location`, `__assert_fail`, ctype tables, resolver symbols).
+
+## Build 50
+- SNOW trimmed Wine zip (about 17 MB) and fixed `wine.inf` so `wineboot` does not hang.
+- Test SNOW uses the phone C library wrapped by Box64.
