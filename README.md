@@ -67,9 +67,15 @@ under `android/`. Download the `kryodeck-apk` artifact from the run.
 The workflow also publishes the APK as the **kryodeck-beta** GitHub release.
 An installed Kryodeck checks that release on start and shows an **Update now**
 button in Settings. Android asks you to confirm each install; a no-root app
-cannot install silently. Every build uses the same signing key
-(`android/kryodeck.keystore`), so updates install over the old copy without
-uninstalling it.
+cannot install silently. Every build uses the same signing key, so updates
+install over the old copy without uninstalling it. The key file is not in the
+repo: the workflow writes `android/kryodeck.keystore` from GitHub Actions
+secrets before building:
+
+- `KRYODECK_KEYSTORE_BASE64`: base64 of the keystore file, on one line (required).
+- `KRYODECK_KEYSTORE_PASSWORD`: the keystore and key password (optional; defaults to `kryodeck`).
+
+Without the secret, the Android workflow stops with a clear error message.
 
 Locally, with Android SDK and Java 17:
 

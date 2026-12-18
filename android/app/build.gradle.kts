@@ -17,15 +17,17 @@ android {
         versionName = "0.1.0"
     }
 
-    // One fixed key for every build (android/kryodeck.keystore, password "kryodeck").
+    // One fixed key for every build. CI writes android/kryodeck.keystore from the
+    // KRYODECK_KEYSTORE_BASE64 GitHub secret (the file is not in the repo).
     // Android only installs an update over an app with the same key, so this must
     // stay the same across builds.
+    val storePassword = System.getenv("KRYODECK_STORE_PASSWORD")?.ifBlank { null } ?: "kryodeck"
     signingConfigs {
         create("kryo") {
             storeFile = file("../kryodeck.keystore")
-            storePassword = "kryodeck"
+            storePassword = storePassword
             keyAlias = "kryodeck"
-            keyPassword = "kryodeck"
+            keyPassword = storePassword
         }
     }
 
