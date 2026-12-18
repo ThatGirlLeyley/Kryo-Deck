@@ -61,6 +61,19 @@ What it does now (v0.1, skeleton):
   and keep a short history. The Cleanup tab was replaced by the Store tab;
   the code is still in `android/app/src/main/java/to/kryo/kryodeck/Cleanup*.kt`.
 
+- **Games:** the library of games on the phone. The app makes a Games folder
+  at `Android/data/to.kryo.kryodeck/files/Games`; each folder inside it is one
+  game. The tab shows each game's title, size and what can play it (Windows
+  game: GameNative add-on; Android app: Android installer; Linux ARM game:
+  Kryoto player, not built yet), plus a per-game "Use Turnip driver" tick saved
+  for later. The PC pairing code (`Kryoto.kt`) is still in the repo but the
+  tab no longer shows it. GameNative (maybe an Android recomp launcher) will be
+  an optional add-on download, not required.
+- **Cleanup (code kept, tab hidden for now):** pick a folder with Android's
+  folder picker, scan for junk, delete ticked items after a confirm screen,
+  and keep a short history. The Cleanup tab was replaced by the Store tab;
+  the code is still in `android/app/src/main/java/to/kryo/kryodeck/Cleanup*.kt`.
+
 - **Games:** connects to Kryoto Desktop on the same Wi-Fi. On the PC turn on
   Settings > Devices > Phone > "On this network", make a code, then type the
   address and the 6-digit code in the Games tab, or tap Scan QR code and
