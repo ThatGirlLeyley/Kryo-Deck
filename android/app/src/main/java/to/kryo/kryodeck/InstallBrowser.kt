@@ -161,6 +161,7 @@ fun InstallBrowserDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         Surface(Modifier.fillMaxSize()) {
+            BlockTabKeysWhileOpen()
             Column(
                 Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(12.dp),
             ) {

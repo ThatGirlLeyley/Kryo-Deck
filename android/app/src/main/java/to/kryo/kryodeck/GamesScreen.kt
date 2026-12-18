@@ -30,6 +30,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -81,9 +83,18 @@ fun GamesScreen(ctx: Context) {
     // kryo.to's browser check: the game whose download needs it, and its page
     var webGame by remember { mutableStateOf<AccountGame?>(null) }
     var webPage by remember { mutableStateOf("") }
-    // Downloads panel: newest first, keeps the last 10
-    var downloads by remember { mutableStateOf<List<DownloadItem>>(emptyList()) }
-    var nextDownloadId by remember { mutableStateOf(1) }
+    // Downloads panel: newest first, keeps the last 10. Saved across rotation.
+    val downloadListSaver = listSaver<List<DownloadItem>, String>(
+        save = { list -> list.flatMap { listOf(it.id.toString(), it.title, it.state, it.text, it.frac?.toString() ?: "") } },
+        restore = { flat ->
+            flat.chunked(5).mapNotNull { p ->
+                if (p.size != 5) return@mapNotNull null
+                DownloadItem(p[0].toIntOrNull() ?: return@mapNotNull null, p[1], p[2], p[3], p[4].toFloatOrNull())
+            }
+        },
+    )
+    var downloads by rememberSaveable(stateSaver = downloadListSaver) { mutableStateOf<List<DownloadItem>>(emptyList()) }
+    var nextDownloadId by rememberSaveable { mutableStateOf(1) }
 
     fun updateDownload(id: Int, change: (DownloadItem) -> DownloadItem) {
         downloads = downloads.map { if (it.id == id) change(it) else it }

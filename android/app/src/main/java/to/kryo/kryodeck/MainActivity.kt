@@ -47,9 +47,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -83,7 +85,7 @@ class MainActivity : ComponentActivity() {
                 else -> 0
             }
             val handler = MainActivity.onHorizontal
-            if (dir != 0 && handler != null) {
+            if (dir != 0 && handler != null && !MainActivity.dialogsAreOpen()) {
                 handler(dir)
                 return true
             }
@@ -102,7 +104,7 @@ class MainActivity : ComponentActivity() {
                 hat >= 0.5f || stick >= 0.6f -> 1
                 else -> 0
             }
-            if (dir != 0 && event.eventTime - lastHorizontalAt > 350) {
+            if (dir != 0 && event.eventTime - lastHorizontalAt > 350 && !MainActivity.dialogsAreOpen()) {
                 lastHorizontalAt = event.eventTime
                 handler(dir)
                 return true
@@ -114,6 +116,20 @@ class MainActivity : ComponentActivity() {
     companion object {
         var onHorizontal: ((Int) -> Unit)? = null
         private var lastHorizontalAt = 0L
+        private var openDialogs = 0
+
+        fun dialogOpened() { openDialogs++ }
+        fun dialogClosed() { openDialogs = (openDialogs - 1).coerceAtLeast(0) }
+        fun dialogsAreOpen(): Boolean = openDialogs > 0
+    }
+}
+
+/** Tells MainActivity a dialog is open, so the D-pad and stick do not change tabs behind it. */
+@Composable
+fun BlockTabKeysWhileOpen() {
+    DisposableEffect(Unit) {
+        MainActivity.dialogOpened()
+        onDispose { MainActivity.dialogClosed() }
     }
 }
 
@@ -312,8 +328,11 @@ fun MainScreen(
 ) {
     val ctx = LocalContext.current
     val device = Devices.byId(deviceId)
-    val tabs = listOf("Stats", "Store", "Games", "Settings")
-    val pager = rememberPagerState(pageCount = { tabs.size })
+    val tabs = listOf("Stats", "Store", "Games", "Cleaner", "Settings")
+    // The picked tab survives a rotation or other recreation.
+    var savedPage by rememberSaveable { mutableIntStateOf(0) }
+    val pager = rememberPagerState(initialPage = savedPage, pageCount = { tabs.size })
+    LaunchedEffect(pager.currentPage) { savedPage = pager.currentPage }
     val scope = rememberCoroutineScope()
     var update by remember { mutableStateOf<Updater.Info?>(null) }
     var updateMsg by remember { mutableStateOf<String?>(null) }
@@ -418,13 +437,14 @@ fun MainScreen(
         HorizontalPager(
             state = pager,
             // Keep every tab alive, so a running download and the store page survive a swipe.
-            beyondViewportPageCount = 3,
+            beyondViewportPageCount = tabs.size - 1,
             modifier = Modifier.fillMaxSize().onFocusChanged { contentFocused = it.hasFocus },
         ) { page ->
             when (page) {
                 0 -> StatsScreen(ctx)
                 1 -> StoreScreen(ctx)
                 2 -> GamesScreen(ctx)
+                3 -> CleanupScreen(ctx)
                 else -> SettingsScreen(
                     ctx = ctx,
                     device = device,
@@ -453,6 +473,7 @@ fun MainScreen(
                 onDismissRequest = { showChangelog = false },
                 title = { Text("What's new in build ${changelogFor.versionCode}") },
                 text = {
+                    BlockTabKeysWhileOpen()
                     SelectionContainer {
                         Column(Modifier.verticalScroll(rememberScrollState())) {
                             Text(changelogFor.notes, fontSize = 13.sp)

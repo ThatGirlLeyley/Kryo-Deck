@@ -2,6 +2,14 @@
 
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
+## Build 82
+- Added a **Cleaner** tab (the cleanup screen was built but had no tab). It sits between Games and Settings.
+- Cleaner history now counts as freed space only the items that were fully deleted. A failed delete no longer adds its size to "freed".
+- Cancel now stops a game download at once, even while the app is waiting on the network. Cancel disconnects the active connection.
+- The picked tab and the Downloads panel list now survive a rotation or other screen recreation.
+- The D-pad and left stick no longer change tabs while a dialog is open (browser check, changelog, Cleaner confirm).
+- The tab bar now has 5 tabs: Stats, Store, Games, Cleaner, Settings.
+
 ## Build 80
 - Code review fixes:
   - Closing the browser-check window no longer leaves Install buttons locked (stuck on Cancel).

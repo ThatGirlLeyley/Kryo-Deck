@@ -105,8 +105,8 @@ object Cleanup {
         return total
     }
 
-    /** Deletes one item. Returns (documents deleted, documents that failed). */
-    fun delete(ctx: Context, item: CleanupItem): Pair<Int, Int> {
+    /** Deletes one item. freed counts the item's size only when every part was deleted. */
+    fun delete(ctx: Context, item: CleanupItem): Triple<Int, Int, Long> {
         var ok = 0
         var failed = 0
         for (u in item.urisToDelete) {
@@ -116,7 +116,7 @@ object Cleanup {
                 failed++
             }
         }
-        return ok to failed
+        return Triple(ok, failed, if (failed == 0) item.size else 0L)
     }
 
     private fun sp(ctx: Context) = ctx.getSharedPreferences("kryodeck", Context.MODE_PRIVATE)

@@ -67,8 +67,17 @@ object Installer {
     @Volatile
     private var cancelled = false
 
+    /** The connection in use, so Cancel can cut a blocked network read at once. */
+    @Volatile
+    private var active: HttpURLConnection? = null
+
     fun cancel() {
         cancelled = true
+        val c = active
+        active = null
+        try {
+            c?.disconnect()
+        } catch (_: Exception) {}
     }
 
     private fun checkCancel() {
@@ -107,6 +116,7 @@ object Installer {
         var hops = 0
         while (true) {
             val c = URL(current).openConnection() as HttpURLConnection
+            active = c
             c.requestMethod = method
             c.connectTimeout = API_TIMEOUT
             c.readTimeout = readTimeout
@@ -156,6 +166,7 @@ object Installer {
             val text = stream?.bufferedReader()?.use { it.readText() } ?: ""
             return Answer(code, text)
         } finally {
+            if (active === c) active = null
             c.disconnect()
         }
     }
@@ -347,6 +358,7 @@ object Installer {
             }
             report(Progress("download", done, if (total > 0) total else done))
         } finally {
+            if (active === c) active = null
             c.disconnect()
         }
     }
@@ -605,6 +617,12 @@ object Installer {
             if (old.exists()) old.deleteRecursively()
             report(Progress("Installed as Games/$folderName", 0, 0))
             folderName
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Cancel disconnects the connection, which shows up as a network error.
+            if (cancelled) throw CancellationException("Install cancelled.")
+            throw e
         } finally {
             try {
                 if (partArchive.exists()) partArchive.delete()

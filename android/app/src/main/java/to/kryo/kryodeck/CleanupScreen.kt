@@ -99,30 +99,34 @@ fun CleanupScreen(ctx: Context) {
     }
 
     fun deleteSelected() {
+        val t = tree ?: return
         val chosen = items.filter { it.relPath in selected }
-        if (chosen.isEmpty() || tree == null) return
-        val folder = tree?.lastPathSegment ?: "folder"
+        if (chosen.isEmpty()) return
+        val folder = t.lastPathSegment ?: "folder"
         scope.launch {
-            val counts = withContext(Dispatchers.IO) {
+            // ok, failed, freed (only items where every part was deleted count as freed)
+            val res = withContext(Dispatchers.IO) {
                 var ok = 0
                 var failed = 0
+                var freed = 0L
                 for (i in chosen) {
-                    val (a, b) = Cleanup.delete(ctx, i)
+                    val (a, b, f) = Cleanup.delete(ctx, i)
                     ok += a
                     failed += b
+                    freed += f
                 }
-                ok to failed
+                Triple(ok, failed, freed)
             }
-            val freed = chosen.sumOf { it.size }
-            Cleanup.addHistory(ctx, CleanupEntry(System.currentTimeMillis(), folder, freed, counts.first, counts.second))
+            val freed = res.third
+            Cleanup.addHistory(ctx, CleanupEntry(System.currentTimeMillis(), folder, freed, res.first, res.second))
             history = Cleanup.history(ctx)
-            val rescanned = withContext(Dispatchers.IO) { runCatching { Cleanup.scan(ctx, tree!!) } }
+            val rescanned = withContext(Dispatchers.IO) { runCatching { Cleanup.scan(ctx, t) } }
             rescanned.onSuccess {
                 items = it
                 selected = it.map { i -> i.relPath }.toSet()
             }
-            message = "Deleted ${counts.first}  ·  freed ${formatSize(freed)}" +
-                if (counts.second > 0) "  ·  ${counts.second} failed" else ""
+            message = "Deleted ${res.first}  ·  freed ${formatSize(freed)}" +
+                if (res.second > 0) "  ·  ${res.second} failed" else ""
         }
     }
 
@@ -134,6 +138,7 @@ fun CleanupScreen(ctx: Context) {
             onDismissRequest = { confirm = false },
             title = { Text("Delete selected items?") },
             text = {
+                BlockTabKeysWhileOpen()
                 Text(
                     "This deletes ${chosen.size} item(s) (${formatSize(chosen.sumOf { it.size })}) " +
                         "from ${tree?.lastPathSegment ?: "the chosen folder"}. This cannot be undone. " +
