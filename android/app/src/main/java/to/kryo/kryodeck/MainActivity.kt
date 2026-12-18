@@ -437,7 +437,7 @@ fun SettingsScreen(
         HorizontalDivider()
         Spacer(Modifier.height(12.dp))
         Text("Updates", fontSize = 20.sp, fontWeight = FontWeight.Bold)
-        Text("Updates come from this fork's GitHub releases. Android asks you to confirm each install.")
+        Text("Updates come from this fork's GitHub releases (channel: kryodeck-beta). Android asks you to confirm each install.")
         if (updateMsg != null) {
             Text(updateMsg, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
