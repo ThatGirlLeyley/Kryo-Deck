@@ -2,6 +2,10 @@
 
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
+## Build 74
+- Install now checks the downloaded file against kryo.to's download list before unpacking. It compares the byte size and, when kryo.to lists one, the SHA-256 checksum. A file that does not match is deleted and not unpacked. If the list gives no size and no SHA-256 for the file, Install refuses it and says so.
+- Install no longer deletes an existing game folder first. It unpacks the new copy into a hidden folder, then swaps it in. The old folder is put back if the swap fails. A cancelled or broken install leaves the old game as it was.
+
 ## Build 73
 - Games on your kryo.to account now have an **Install** button. Install asks kryo.to for the game's current release, gets a signed download link for this phone, downloads the file, and unpacks it into the Games folder. The game then shows under "On this phone" and Play starts it through Frost.
 - Install shows the download size as it goes, and has a **Cancel** button. A broken or cancelled install is removed and does not show in the Games list.

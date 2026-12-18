@@ -28,15 +28,20 @@ import java.util.zip.ZipInputStream
  *      account cookie and this phone's install id. If kryo.to asks for a
  *      proof of work (pow_required / pow_invalid), get a challenge from
  *      /api/download/challenge and solve it.
- *   4. Download the file, then unpack it (.zip or .7z) into
- *      Games/<name>/. A hidden Games/.<name>.part folder holds the files
- *      until the unpack is complete, so a broken install never shows up.
+ *   4. Download the file, then check it against the release's `hashes`
+ *      entry in the listing: its byte size and its SHA-256 when kryo.to has
+ *      one. A file with no size and no SHA-256 in the listing is refused.
+ *   5. Unpack it (.zip or .7z) into a hidden Games/.<name>.part folder. Only
+ *      after the whole unpack succeeds does it replace Games/<name>/. The old
+ *      folder is kept until the new one is in place, and put back if the
+ *      swap fails, so a broken install never touches the working game.
  */
 object Installer {
     data class Progress(val stage: String, val done: Long, val total: Long) {
         fun text(): String = when {
             stage == "download" && total > 0 -> "Downloading ${formatBytes(done)} / ${formatBytes(total)}"
             stage == "download" -> "Downloading ${formatBytes(done)}"
+            stage == "check" && total > 0 -> "Checking ${formatBytes(done)} / ${formatBytes(total)}"
             else -> stage
         }
     }
@@ -352,6 +357,73 @@ object Installer {
     private fun safeName(s: String): String =
         s.trim().replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_").trim('.').take(80)
 
+    /** What kryo.to's listing says the file must be: SHA-256 (hex, empty when not known) and byte size (0 when not known). */
+    private class Expected(val sha256: String, val bytes: Long)
+
+    /**
+     * Looks up the downloaded file in the release's `hashes` by name (the
+     * link's file name), else uses the only entry when the release has one.
+     */
+    private fun expectedFile(release: JSONObject, fileName: String): Expected {
+        val arr = release.optJSONArray("hashes") ?: return Expected("", 0)
+        val entries = (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
+        fun norm(s: String) = s.trim().replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_").lowercase()
+        val want = norm(fileName)
+        val match = entries.firstOrNull { norm(it.optString("name")) == want } ?: entries.singleOrNull()
+            ?: return Expected("", 0)
+        val sha = match.optString("sha256").trim().lowercase()
+        val bytes = match.optLong("bytes", 0L)
+        return Expected(
+            if (sha.length == 64 && sha.all { it in "0123456789abcdef" }) sha else "",
+            if (bytes > 0) bytes else 0L,
+        )
+    }
+
+    /**
+     * Checks the downloaded file against the listing before anything is
+     * unpacked. Refuses a size or SHA-256 that does not match, and a listing
+     * that gives neither.
+     */
+    private suspend fun verifyArchive(
+        archive: File,
+        expected: Expected,
+        report: suspend (Progress) -> Unit,
+    ) {
+        if (expected.sha256.isEmpty() && expected.bytes == 0L) {
+            throw Exception("kryo.to's download list has no size or SHA-256 for this file, so it cannot be checked. Try again later.")
+        }
+        val len = archive.length()
+        if (expected.bytes > 0 && len != expected.bytes) {
+            throw Exception(
+                "The download size (${formatBytes(len)}) does not match kryo.to's listing (${formatBytes(expected.bytes)})."
+            )
+        }
+        if (expected.sha256.isEmpty()) return
+        report(Progress("check", 0, len))
+        val md = MessageDigest.getInstance("SHA-256")
+        var done = 0L
+        var last = 0L
+        archive.inputStream().use { input ->
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                checkCancel()
+                val n = input.read(buf)
+                if (n < 0) break
+                md.update(buf, 0, n)
+                done += n
+                val now = System.currentTimeMillis()
+                if (now - last >= 250) {
+                    last = now
+                    report(Progress("check", done, len))
+                }
+            }
+        }
+        val got = md.digest().joinToString("") { "%02x".format(it) }
+        if (got != expected.sha256) {
+            throw Exception("The download does not match kryo.to's SHA-256 checksum. Download it again.")
+        }
+    }
+
     private suspend fun firstMagic(file: File): String {
         val b = ByteArray(6)
         val n = try {
@@ -404,6 +476,8 @@ object Installer {
             val name = nameFromLink(link) ?: "$folderName.zip"
             if (partArchive.exists()) partArchive.delete()
             download(link, partArchive, report)
+            report(Progress("Checking the download...", 0, 0))
+            verifyArchive(partArchive, expectedFile(release, name), report)
             val kind = firstMagic(partArchive)
             val lower = name.lowercase()
             report(Progress("Unpacking $name...", 0, 0))
@@ -421,11 +495,19 @@ object Installer {
                     throw Exception(why)
                 }
             }
+            // Swap the fresh unpack into place. The existing folder stays
+            // as it was until now, and is put back if the swap fails.
             val target = File(gamesDir, folderName)
-            if (target.exists()) target.deleteRecursively()
+            val old = File(gamesDir, ".$folderName.old")
+            if (old.exists()) old.deleteRecursively()
+            if (target.exists() && !target.renameTo(old)) {
+                throw Exception("Could not replace the existing Games/$folderName folder.")
+            }
             if (!partDir.renameTo(target)) {
+                if (old.exists() && !target.exists()) old.renameTo(target)
                 throw Exception("Could not move the unpacked game into the Games folder.")
             }
+            if (old.exists()) old.deleteRecursively()
             report(Progress("Installed as Games/$folderName", 0, 0))
             folderName
         } finally {
