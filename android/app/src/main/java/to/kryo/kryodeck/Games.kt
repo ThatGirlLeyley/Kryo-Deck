@@ -120,11 +120,11 @@ object Games {
 
 /** "1.2 GB", "340 MB", "12 KB". */
 fun formatBytes(bytes: Long): String {
-    val kb = 1024.0
-    if (bytes < kb) return "$bytes B"
-    val mb = bytes / kb
-    if (mb < 1024) return String.format("%.0f KB", mb)
-    val gb = mb / 1024
-    if (gb < 1024) return if (gb >= 100) String.format("%.0f MB", mb) else String.format("%.1f MB", mb)
+    if (bytes < 1024) return "$bytes B"
+    val kb = bytes / 1024.0
+    if (kb < 1024) return String.format("%.0f KB", kb)
+    val mb = kb / 1024.0
+    if (mb < 1024) return if (mb >= 100) String.format("%.0f MB", mb) else String.format("%.1f MB", mb)
+    val gb = mb / 1024.0
     return String.format("%.2f GB", gb)
 }

@@ -2,6 +2,9 @@
 
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
+## Build 105
+- Fixed the wrong game size on the Games tab ("245637 MB" for a 240 MB game). `formatBytes` printed the kilobyte value with an MB label for sizes of 100 MB or more, and divided twice for GB. It now prints KB, MB and GB correctly.
+
 ## Build 104
 - Found the real cause of the 9 Kings unpack error: the file is a .7z that uses 7-Zip's ARM64 branch filter (method ID 0x0A). The stack trace showed SevenZFile's Coders.addDecoder failing, not the zip reader. commons-compress 1.27.1 has no ARM64 filter, so it failed with "Unsupported compression method [10] used in ...".
 - Before opening a .7z, Kryodeck now adds the ARM64 filter to commons-compress by reflection, using XZ for Java's ARM64Options (already in the app). An unused filter slot (IA64) is re-pointed to ID 0x0A and its decoder is set to the ARM64 filter.
