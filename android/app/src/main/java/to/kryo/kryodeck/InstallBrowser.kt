@@ -1,8 +1,12 @@
 package to.kryo.kryodeck
 
 import android.annotation.SuppressLint
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
+import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
@@ -18,18 +22,23 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -38,6 +47,8 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import java.io.ByteArrayInputStream
 import java.net.URL
+import kotlinx.coroutines.delay
+import org.json.JSONTokener
 
 /**
  * Runs inside the kryo.to page. It removes blur that an ad overlay puts on the
@@ -61,10 +72,12 @@ private const val AD_FIX_JS = """(function(){
         var st = getComputedStyle(el);
         var bf = st.backdropFilter || st.webkitBackdropFilter || '';
         if (bf && bf !== 'none' && bf.indexOf('blur') >= 0) {
+          if (!el.__kryoOrigBf) el.__kryoOrigBf = bf;
           el.style.setProperty('backdrop-filter', 'none', 'important');
           el.style.setProperty('-webkit-backdrop-filter', 'none', 'important');
         }
         if (st.filter && st.filter.indexOf('blur') >= 0) {
+          if (!el.__kryoOrigFilter) el.__kryoOrigFilter = st.filter;
           el.style.setProperty('filter', 'none', 'important');
         }
       }
@@ -119,6 +132,84 @@ private const val AD_FIX_JS = """(function(){
 })()"""
 
 /**
+ * Reports what the WebView page holds: the address, and the elements that blur
+ * the page, sit fixed over it, are dialogs, frames or buttons. The download
+ * window shows this text so the page and its ad overlay can be seen without
+ * guessing. Read-only: it does not change the page.
+ */
+private const val PROBE_JS = """(function(){
+  try {
+    var out = [];
+    var vw = window.innerWidth, vh = window.innerHeight;
+    out.push('URL: ' + location.href);
+    out.push('TITLE: ' + (document.title || '').slice(0, 80));
+    out.push('VIEW: ' + vw + 'x' + vh + ' state=' + document.readyState + ' vis=' + document.visibilityState);
+    var body = document.body;
+    if (body) {
+      out.push('BODY: class="' + (body.getAttribute('class') || '').slice(0, 100) + '" style="' + (body.getAttribute('style') || '').slice(0, 100) + '"');
+      out.push('HTML: class="' + (document.documentElement.getAttribute('class') || '').slice(0, 100) + '" style="' + (document.documentElement.getAttribute('style') || '').slice(0, 100) + '"');
+    }
+    var all = body ? body.querySelectorAll('*') : [];
+    var desc = function(el) {
+      var st = getComputedStyle(el);
+      var r = el.getBoundingClientRect();
+      var cls = (el.getAttribute('class') || '').replace(/\s+/g, ' ').trim().slice(0, 110);
+      var id = el.id ? ('#' + el.id) : '';
+      var bf = el.__kryoOrigBf || st.backdropFilter || st.webkitBackdropFilter || '';
+      var fl = el.__kryoOrigFilter || st.filter || '';
+      var txt = (el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 40);
+      return '<' + el.tagName.toLowerCase() + id + (cls ? ' class="' + cls + '"' : '') + '> pos=' + st.position +
+        ' z=' + st.zIndex + ' disp=' + st.display + ' op=' + st.opacity +
+        ' bf=' + bf + ' filter=' + fl + ' ' + Math.round(r.width) + 'x' + Math.round(r.height) +
+        '@' + Math.round(r.left) + ',' + Math.round(r.top) + (txt ? ' "' + txt + '"' : '');
+    };
+    var blur = [], fixed = [], dialogs = [], frames = [], btns = [];
+    for (var i = 0; i < all.length; i++) {
+      var el = all[i];
+      var tag = el.tagName;
+      var st = getComputedStyle(el);
+      var cls = el.getAttribute('class') || '';
+      var bf = el.__kryoOrigBf || st.backdropFilter || st.webkitBackdropFilter || '';
+      var fl = el.__kryoOrigFilter || st.filter || '';
+      var r = el.getBoundingClientRect();
+      var area = r.width * r.height;
+      if ((bf.indexOf('blur') >= 0 || fl.indexOf('blur') >= 0) && blur.length < 6) blur.push(desc(el));
+      else if (/blur|backdrop/i.test(cls) && blur.length < 6) blur.push(desc(el));
+      var isOverlay = /dialog|modal|overlay|popup|backdrop|fixed|lightbox/i.test(cls) || el.getAttribute('role') === 'dialog' || el.getAttribute('aria-modal') === 'true';
+      if (st.position === 'fixed' && area > vw * vh * 0.05 && fixed.length < 10) fixed.push(desc(el));
+      if (isOverlay && st.display !== 'none' && area > vw * vh * 0.05 && dialogs.length < 8) dialogs.push(desc(el));
+      if (tag === 'IFRAME' && frames.length < 6) {
+        frames.push('<iframe src="' + ((el.getAttribute('src') || '').slice(0, 160)) + '" ' + Math.round(r.width) + 'x' + Math.round(r.height) + '@' + Math.round(r.left) + ',' + Math.round(r.top) + ' disp=' + st.display + '>');
+      }
+      if ((tag === 'BUTTON' || tag === 'A' || el.getAttribute('role') === 'button') && btns.length < 25) {
+        var bt = (el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 20);
+        var al = (el.getAttribute('aria-label') || '').slice(0, 30);
+        if (st.display !== 'none' && r.width > 4 && r.height > 4) {
+          btns.push(tag.toLowerCase() + ' "' + bt + '" aria="' + al + '" ' + Math.round(r.width) + 'x' + Math.round(r.height) + '@' + Math.round(r.left) + ',' + Math.round(r.top));
+        }
+      }
+    }
+    out.push('--- BLUR (' + blur.length + ')'); out = out.concat(blur);
+    out.push('--- FIXED (' + fixed.length + ')'); out = out.concat(fixed);
+    out.push('--- DIALOG/OVERLAY (' + dialogs.length + ')'); out = out.concat(dialogs);
+    out.push('--- IFRAMES (' + frames.length + ')'); out = out.concat(frames);
+    out.push('--- BUTTONS/VISIBLE (' + btns.length + ')'); out = out.concat(btns);
+    return out.join('\n');
+  } catch (e) { return 'PROBE ERROR: ' + e; }
+})()"""
+
+/** Decodes the JSON string that evaluateJavascript hands back. */
+private fun jsString(raw: String?): String {
+    if (raw == null) return ""
+    return try {
+        val v = JSONTokener(raw).nextValue()
+        if (v is String) v else raw
+    } catch (e: Exception) {
+        raw
+    }
+}
+
+/**
  * The browser check for an install. kryo.to sometimes wants Cloudflare's
  * Turnstile check before it makes a download link. Only a browser page can
  * pass it, so this opens kryo.to's game page in a WebView with the account
@@ -142,6 +233,9 @@ fun InstallBrowserDialog(
     var adClosed by remember { mutableStateOf(false) }
     // The page and the download listener can report the same link; send it once.
     val sentLink = remember { booleanArrayOf(false) }
+    // Live page report shown at the bottom of the window (address, overlay, buttons).
+    var diag by remember { mutableStateOf("") }
+    var consoleLog by remember { mutableStateOf("") }
     fun sendLink(u: String) {
         if (!sentLink[0]) {
             sentLink[0] = true
@@ -198,6 +292,16 @@ fun InstallBrowserDialog(
                 setAcceptCookie(true)
                 setCookie("https://kryo.to", "kryo_session=$token; Path=/; Secure; HttpOnly")
                 flush()
+            }
+            webChromeClient = object : WebChromeClient() {
+                override fun onConsoleMessage(m: ConsoleMessage?): Boolean {
+                    val lvl = m?.messageLevel()
+                    if (m != null && (lvl == ConsoleMessage.MessageLevel.ERROR || lvl == ConsoleMessage.MessageLevel.WARNING)) {
+                        val line = "\n[" + lvl + "] " + (m.message() ?: "") + " @" + (m.sourceId() ?: "").takeLast(50) + ":" + m.lineNumber()
+                        consoleLog = (consoleLog + line).takeLast(800)
+                    }
+                    return false
+                }
             }
             webViewClient = object : WebViewClient() {
                 override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
@@ -269,6 +373,19 @@ fun InstallBrowserDialog(
                 if (isFileLink(url)) sendLink(url)
             }
             loadUrl(pageUrl)
+        }
+    }
+    // Refresh the page report while the window is open, so it shows the ad
+    // overlay that appears after a Download tap.
+    LaunchedEffect(Unit) {
+        while (true) {
+            try {
+                web.evaluateJavascript(PROBE_JS) { raw ->
+                    val s = jsString(raw)
+                    if (s.isNotBlank()) diag = s
+                }
+            } catch (_: Exception) {}
+            delay(1500)
         }
     }
     DisposableEffect(Unit) {
@@ -343,6 +460,33 @@ fun InstallBrowserDialog(
                     modifier = Modifier.padding(top = 2.dp, bottom = 4.dp),
                 )
                 AndroidView(factory = { web }, modifier = Modifier.weight(1f).fillMaxWidth())
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "Page report (for fixing the ad). It updates while the page changes.",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    OutlinedButton(onClick = {
+                        try {
+                            val cb = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cb.setPrimaryClip(ClipData.newPlainText("Kryodeck page report", diag + consoleLog))
+                        } catch (_: Exception) {}
+                    }) { Text("Copy report", fontSize = 12.sp) }
+                }
+                SelectionContainer {
+                    Text(
+                        (if (diag.isBlank()) "Waiting for the page..." else diag) + consoleLog,
+                        fontSize = 9.sp,
+                        fontFamily = FontFamily.Monospace,
+                        modifier = Modifier.fillMaxWidth().height(170.dp).verticalScroll(rememberScrollState()),
+                    )
+                }
                 Spacer(Modifier.height(6.dp))
                 Text(
                     "Game: $slug",

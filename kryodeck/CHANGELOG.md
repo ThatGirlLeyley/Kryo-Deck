@@ -2,6 +2,11 @@
 
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
+## Build 90
+- Download window: new page report at the bottom of the window. It shows the address the WebView has loaded, and the page parts that blur the page, sit fixed over it, are dialogs, frames or buttons. It also shows page console errors. The report updates while the page changes. Tap "Copy report" to copy it, or take a screenshot.
+- The blur script now remembers the blur it removed, so the page report still shows the original blur values.
+- Back behavior is unchanged from build 89.
+
 ## Build 89
 - Download window Back gesture: if an ad page or another site is showing, Back closes it and goes back to the kryo.to game page. If an ad overlay is open on the game page, Back closes the overlay (or hides its blurring backdrop). Only when the game page is open with no ad does Back cancel the install.
 - The ad overlay no longer leaves the page blurred: a small script in the game page removes blur from the overlay and its backdrop while the page is open.
