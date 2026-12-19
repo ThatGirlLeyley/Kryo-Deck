@@ -2,6 +2,9 @@
 
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
+## Build 106
+- Temporary: Frost now keeps the last Play log (command, exe, prefix, and the last 12000 characters of Box64/Wine output, plus the exit code). After Play, the Games tab shows a "Play log" button with Copy and Close. It also shows whether the process already exited and with which code.
+
 ## Build 105
 - Fixed the wrong game size on the Games tab ("245637 MB" for a 240 MB game). `formatBytes` printed the kilobyte value with an MB label for sizes of 100 MB or more, and divided twice for GB. It now prints KB, MB and GB correctly.
 

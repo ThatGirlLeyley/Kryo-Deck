@@ -51,6 +51,12 @@ object KryotoPlayer : GamePlayer {
     var runningGame: String? = null
         private set
 
+    // Temporary: last Play command and the last 12000 characters of output from
+    // Box64/Wine, shown by the "Play log" button on the Games tab.
+    @Volatile
+    var lastLogText: String = ""
+        private set
+
     fun runtimeDir(ctx: Context): File = File(File(ctx.filesDir, "kryoto"), "runtime")
     fun containersDir(ctx: Context): File = File(File(ctx.filesDir, "kryoto"), "containers")
     fun containerDir(ctx: Context, name: String = CONTAINER_NAME): File = File(containersDir(ctx), name)
@@ -181,15 +187,32 @@ object KryotoPlayer : GamePlayer {
                 .directory(prefix)
                 .redirectErrorStream(true)
             pb.environment().putAll(env)
+            lastLogText = "Command: ${cmd.joinToString(" ")}\n" +
+                "Folder: ${prefix.path}\n" +
+                "Exe: ${exe.path}\n" +
+                "Wine: $wine\nStarting...\n"
             val p = pb.start()
             runningGame = game.title
             running = p
-            // Watch it in the background so runningGame clears when the game exits.
+            // Watch it in the background: keep the output in lastLogText, and
+            // clear runningGame when the game exits.
             Thread {
+                val sb = StringBuilder(lastLogText)
                 try {
-                    p.inputStream.bufferedReader().use { r -> while (r.readLine() != null) { /* drain output */ } }
+                    p.inputStream.bufferedReader().use { r ->
+                        while (true) {
+                            val line = r.readLine() ?: break
+                            sb.append(line).append('\n')
+                            if (sb.length > 12000) sb.delete(0, sb.length - 12000)
+                            lastLogText = sb.toString()
+                        }
+                    }
                 } catch (_: Exception) {}
-                try { p.waitFor() } catch (_: Exception) {}
+                try {
+                    val code = p.waitFor()
+                    sb.append("[process exited with code $code]\n")
+                } catch (_: Exception) {}
+                lastLogText = sb.toString()
                 if (running === p) {
                     running = null
                     runningGame = null

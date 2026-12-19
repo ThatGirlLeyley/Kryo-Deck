@@ -89,6 +89,8 @@ fun GamesScreen(ctx: Context) {
     var games by remember { mutableStateOf<List<DeviceGame>?>(null) }
     var busyPlay by remember { mutableStateOf<String?>(null) }
     var playMsg by remember { mutableStateOf<String?>(null) }
+    // Temporary: the Play log dialog (last Box64/Wine command and output).
+    var playLogOpen by remember { mutableStateOf(false) }
 
     // kryo.to account
     var signedIn by remember { mutableStateOf(KryotoAccount.isSignedIn(ctx)) }
@@ -525,7 +527,49 @@ fun GamesScreen(ctx: Context) {
         // ---------- Games folder ----------
         Text("On this phone", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
         playMsg?.let {
-            Text(it, fontSize = 13.sp, color = Color(0xFFF5F5F5), modifier = Modifier.padding(bottom = 4.dp))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    it,
+                    fontSize = 13.sp,
+                    color = Color(0xFFF5F5F5),
+                    modifier = Modifier.weight(1f).padding(bottom = 4.dp),
+                )
+                TextButton(onClick = { playLogOpen = true }) { Text("Play log") }
+            }
+        }
+        if (playLogOpen) {
+            var logText by remember { mutableStateOf(KryotoPlayer.lastLogText) }
+            LaunchedEffect(playLogOpen) {
+                while (playLogOpen) {
+                    logText = KryotoPlayer.lastLogText
+                    kotlinx.coroutines.delay(700)
+                }
+            }
+            AlertDialog(
+                onDismissRequest = { playLogOpen = false },
+                title = { Text("Play log") },
+                text = {
+                    SelectionContainer {
+                        Text(
+                            if (logText.isBlank()) "No log yet. Tap Play first." else logText,
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace,
+                            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        try {
+                            val cb = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cb.setPrimaryClip(ClipData.newPlainText("Kryodeck play log", KryotoPlayer.lastLogText))
+                        } catch (_: Exception) {}
+                    }) { Text("Copy") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { playLogOpen = false }) { Text("Close") }
+                },
+            )
         }
         Text(
             "Games folder: ${folder.path}",
