@@ -2,6 +2,11 @@
 
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
+## Build 103
+- Settings now shows the installed build at the top: "Kryodeck build N (DECKARD or Garden)".
+- Temp: the Downloads Details dialog records the build that failed ("Kryodeck build N"). If the old error card came from build 99, its Details text says 99; if build 101 threw it, it says 101.
+- The Downloads list is saved with rememberSaveable, so Android can keep an old card across a process restart or an update relaunch. "Clear finished" removes it.
+
 ## Build 102
 - Temporary: each failed download in the Downloads panel has a Details button. It opens a dialog with the build number, the time, the full exception chain and the stack trace, plus Copy and Close buttons. The full text points to the exact code line that failed.
 - Build 101 was the first with commons-compress ZipFile; the phone still showed the old ZipInputStream error text, so this finds where that text comes from.

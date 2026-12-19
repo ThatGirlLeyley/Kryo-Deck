@@ -551,6 +551,14 @@ fun SettingsScreen(
 ) {
     var picking by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState())) {
+        // Shown so the installed build can be checked at a glance.
+        Text(
+            "Kryodeck build $buildNumber (${BuildConfig.DRIVER_CODENAME})",
+            fontSize = 14.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.primary,
+        )
+        Spacer(Modifier.height(10.dp))
         if (picking) {
             Text("Pick your device", fontSize = 20.sp, fontWeight = FontWeight.Bold)
             DeviceList { onPickDevice(it); picking = false }
