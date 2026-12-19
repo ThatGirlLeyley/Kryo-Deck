@@ -2,6 +2,10 @@
 
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
+## Build 102
+- Temporary: each failed download in the Downloads panel has a Details button. It opens a dialog with the build number, the time, the full exception chain and the stack trace, plus Copy and Close buttons. The full text points to the exact code line that failed.
+- Build 101 was the first with commons-compress ZipFile; the phone still showed the old ZipInputStream error text, so this finds where that text comes from.
+
 ## Build 100
 - Fixed the install error "Unsupported compression method [10]" on 9 Kings. The download and its check passed; the unpacker failed. Android's streaming ZipInputStream lost its place on this zip (zip64 / data descriptors) and read a wrong method number. Unpacking .zip now uses commons-compress ZipFile, which reads the zip's central directory and handles zip64, data descriptors, stored, deflate, deflate64, bzip2, LZMA and XZ. A truly unsupported method now gives a clear message.
 

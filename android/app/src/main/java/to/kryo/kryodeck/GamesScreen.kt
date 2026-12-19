@@ -1,5 +1,7 @@
 package to.kryo.kryodeck
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -15,7 +17,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
@@ -36,6 +40,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -53,7 +58,26 @@ private data class DownloadItem(
     val state: String,
     val text: String,
     val frac: Float? = null,
+    // Full error text for the Details button: build, exception chain and stack trace.
+    val details: String = "",
 )
+
+/** Full text for a failed download: build, time, exception chain and stack trace. */
+private fun errorDetails(e: Throwable): String {
+    val sb = StringBuilder()
+    sb.append("Kryodeck build ${BuildConfig.VERSION_CODE}\n")
+    sb.append("Time: ${java.util.Date()}\n")
+    var t: Throwable? = e
+    var depth = 0
+    while (t != null && depth < 8) {
+        sb.append("${t.javaClass.name}: ${t.message}\n")
+        t = t.cause
+        depth++
+    }
+    sb.append("\n")
+    try { sb.append(e.stackTraceToString()) } catch (_: Exception) {}
+    return sb.toString().take(12000)
+}
 
 /** Games tab: games on this phone (Games folder) and games on the kryo.to account. */
 @Composable
@@ -85,16 +109,18 @@ fun GamesScreen(ctx: Context) {
     var webPage by remember { mutableStateOf("") }
     // Downloads panel: newest first, keeps the last 10. Saved across rotation.
     val downloadListSaver = listSaver<List<DownloadItem>, String>(
-        save = { list -> list.flatMap { listOf(it.id.toString(), it.title, it.state, it.text, it.frac?.toString() ?: "") } },
+        save = { list -> list.flatMap { listOf(it.id.toString(), it.title, it.state, it.text, it.frac?.toString() ?: "", it.details) } },
         restore = { flat ->
-            flat.chunked(5).mapNotNull { p ->
-                if (p.size != 5) return@mapNotNull null
-                DownloadItem(p[0].toIntOrNull() ?: return@mapNotNull null, p[1], p[2], p[3], p[4].toFloatOrNull())
+            flat.chunked(6).mapNotNull { p ->
+                if (p.size != 6) return@mapNotNull null
+                DownloadItem(p[0].toIntOrNull() ?: return@mapNotNull null, p[1], p[2], p[3], p[4].toFloatOrNull(), p[5])
             }
         },
     )
     var downloads by rememberSaveable(stateSaver = downloadListSaver) { mutableStateOf<List<DownloadItem>>(emptyList()) }
     var nextDownloadId by rememberSaveable { mutableStateOf(1) }
+    // Failed download whose full error text is open in the Details dialog.
+    var detailsFor by remember { mutableStateOf<DownloadItem?>(null) }
 
     fun updateDownload(id: Int, change: (DownloadItem) -> DownloadItem) {
         downloads = downloads.map { if (it.id == id) change(it) else it }
@@ -151,8 +177,11 @@ fun GamesScreen(ctx: Context) {
                 installMsg = "Install of ${g.title} was cancelled."
                 updateDownload(id) { it.copy(state = "cancelled", text = "Cancelled.", frac = null) }
             } catch (e: Exception) {
-                installMsg = "Install of ${g.title} failed: ${e.message ?: e.javaClass.simpleName}"
-                updateDownload(id) { it.copy(state = "failed", text = "Failed: ${e.message ?: e.javaClass.simpleName}", frac = null) }
+                val short = e.message ?: e.javaClass.simpleName
+                installMsg = "Install of ${g.title} failed: $short"
+                updateDownload(id) {
+                    it.copy(state = "failed", text = "Failed: $short", frac = null, details = errorDetails(e))
+                }
             } finally {
                 // The browser dialog blocks Install buttons on its own (webGame != null),
                 // so clear the job here in every case, including BrowserCheckNeeded.
@@ -302,10 +331,44 @@ fun GamesScreen(ctx: Context) {
                             d.text,
                             fontSize = 13.sp,
                             color = if (d.state == "failed") ERROR_RED else MUTED,
+                            modifier = Modifier.weight(1f),
                         )
+                        if (d.state == "failed" && d.details.isNotEmpty()) {
+                            TextButton(onClick = { detailsFor = d }) { Text("Details") }
+                        }
                     }
                 }
             }
+        }
+
+        // Temporary: full error text for a failed download, with Copy.
+        val showDetails = detailsFor
+        if (showDetails != null) {
+            AlertDialog(
+                onDismissRequest = { detailsFor = null },
+                title = { Text("Error details: ${showDetails.title}") },
+                text = {
+                    SelectionContainer {
+                        Text(
+                            showDetails.details,
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace,
+                            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        try {
+                            val cb = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cb.setPrimaryClip(ClipData.newPlainText("Kryodeck error details", showDetails.details))
+                        } catch (_: Exception) {}
+                    }) { Text("Copy") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { detailsFor = null }) { Text("Close") }
+                },
+            )
         }
 
         Spacer(Modifier.height(10.dp))
