@@ -2,6 +2,11 @@
 
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
+## Build 98
+- The ad is handled inside Kryodeck again (now that the download box height bug is fixed). An ad page, pop-up or redirect that leaves kryo.to is closed at once and the kryo.to game page is reloaded fresh; it does not go to the phone's browser.
+- The 700 ms unblur timer is back, so an ad overlay cannot leave the page blurred. The download box is not closed by it.
+- Back on an ad page goes back to the game page; Back on the game page closes the download box (clicks its unlabeled X button, the first button in the panel); Back with no box cancels the install. The `svh` box-height fix and the page report stay.
+
 ## Build 97
 - The report proved `SVH90: 0px`: this WebView returns 0 for the `svh` unit, so the download box `max-h-[90svh]` was 0 px tall. The earlier injected style did not win. Now `AD_FIX_JS` sets `max-height: none`, `height: auto`, `overflow: visible` inline (important) on every `.kryo-modal-panel`, and `overflow-y: auto` on `.kryo-modal-backdrop`, every 700 ms. The box gets its full height and the backdrop scrolls.
 - Reverted the desktop user agent and overview mode from build 94: with the real cause fixed, they made the view 890x206 and were not needed. The window is back to the phone-width layout.
