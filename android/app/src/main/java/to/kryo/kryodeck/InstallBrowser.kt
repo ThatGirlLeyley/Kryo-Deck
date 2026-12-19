@@ -86,9 +86,11 @@ private const val AD_FIX_JS = """(function(){
         for (var i = 0; i < els.length; i++) fn(els[i]);
       }
     };
-    var overlaySel = '[role="dialog"],[aria-modal="true"],dialog[open],[class*="backdrop-blur"],[style*="blur"],[data-state="open"][class*="fixed"]';
+    // kryo.to's own dialog uses .kryo-modal-backdrop (the download box).
+    var modalSel = '[class*="kryo-modal"],[class*="backdrop-blur"],[style*="blur"],dialog[open]';
+    var overlaySel = '[role="dialog"],[aria-modal="true"],dialog[open],' + modalSel + ',[data-state="open"][class*="fixed"]';
     var unblur = function(){
-      each('[class*="backdrop-blur"],[style*="blur"],dialog[open]', function(el){
+      each(modalSel, function(el){
         var st = getComputedStyle(el);
         var bf = st.backdropFilter || st.webkitBackdropFilter || '';
         if (bf && bf !== 'none' && bf.indexOf('blur') >= 0) {
@@ -115,7 +117,7 @@ private const val AD_FIX_JS = """(function(){
       var open = adOpen();
       unblur();
       var closed = false;
-      each('[role="dialog"] button,[aria-modal="true"] button,dialog[open] button,[class*="backdrop-blur"] button,[class*="backdrop-blur"] a,[style*="blur"] button,[style*="blur"] a', function(b){
+      each('[role="dialog"] button,[role="dialog"] a,[aria-modal="true"] button,[aria-modal="true"] a,dialog[open] button,dialog[open] a,[class*="kryo-modal"] button,[class*="kryo-modal"] a,[class*="backdrop-blur"] button,[class*="backdrop-blur"] a,[style*="blur"] button,[style*="blur"] a', function(b){
         if (closed) return;
         var label = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '')).toLowerCase();
         var text = (b.textContent || '').trim().toLowerCase();
@@ -129,7 +131,7 @@ private const val AD_FIX_JS = """(function(){
       });
       if (!closed) {
         // No close button: hide the blurring backdrop layer so the page works again.
-        each('[class*="backdrop-blur"],[style*="blur"]', function(o){
+        each(modalSel, function(o){
           if (closed) return;
           var st = getComputedStyle(o);
           var bf = o.__kryoOrigBf || st.backdropFilter || st.webkitBackdropFilter || '';
@@ -253,11 +255,31 @@ private const val PROBE_JS = """(function(){
         frames.push('<iframe src="' + ((el.getAttribute('src') || '').slice(0, 160)) + '" ' + Math.round(r.width) + 'x' + Math.round(r.height) + '@' + Math.round(r.left) + ',' + Math.round(r.top) + ' disp=' + st.display + '>');
         if (shown && area > vw * vh * 0.3) overlayOn = true;
       }
-      if ((tag === 'BUTTON' || tag === 'A' || el.getAttribute('role') === 'button') && btns.length < 25) {
+      if ((tag === 'BUTTON' || tag === 'A' || el.getAttribute('role') === 'button') && btns.length < 60) {
         var bt = (el.textContent || '').split(/\s+/).join(' ').trim().slice(0, 20);
         var al = (el.getAttribute('aria-label') || '').slice(0, 30);
         if (shown && r.width > 4 && r.height > 4) {
           btns.push((inShadow ? '[shadow] ' : '') + tag.toLowerCase() + ' "' + bt + '" aria="' + al + '" ' + Math.round(r.width) + 'x' + Math.round(r.height) + '@' + Math.round(r.left) + ',' + Math.round(r.top));
+        }
+      }
+    }
+    out.push('--- KRYO MODAL');
+    var mods = document.querySelectorAll('[class*="kryo-modal"]');
+    if (mods.length === 0) out.push('(none)');
+    for (var m = 0; m < mods.length && m < 4; m++) {
+      var mo = mods[m];
+      var mr = mo.getBoundingClientRect();
+      out.push('MODAL ' + m + ': ' + desc(mo));
+      out.push('  TEXT: ' + (mo.textContent || '').split(/\s+/).join(' ').trim().slice(0, 300));
+      var inner = mo.querySelectorAll('*');
+      for (var q = 0; q < inner.length && q < 80; q++) {
+        var ie = inner[q];
+        var ir = ie.getBoundingClientRect();
+        var ist = getComputedStyle(ie);
+        var isClick = ie.tagName === 'BUTTON' || ie.tagName === 'A' || ie.getAttribute('role') === 'button' || ie.tagName === 'INPUT';
+        if (isClick || ir.height < 3 && ir.width < 3) {
+          out.push('  ' + desc(ie) + (ie.tagName === 'A' ? ' href=' + (ie.getAttribute('href') || '').slice(0, 80) : '') +
+            ' aria-hidden=' + ie.getAttribute('aria-hidden') + ' overflow=' + ist.overflow + ' childH=' + (ie.scrollHeight || 0));
         }
       }
     }
@@ -452,7 +474,7 @@ fun InstallBrowserDialog(
                                 adClosed = false
                                 "Back on the kryo.to game page. Tap Download again."
                             }
-                            else -> "Tap Download. If an ad opens in your browser, close it and come back here. If a blur shows, press Back."
+                            else ->                             "Tap Download, then tap Download in kryo.to's download box. An ad opens in your browser, not here. Close it and come back. Press Back to close the box."
                         }
                     } else if (url == null || url.startsWith("about:") || url.startsWith("data:")) {
                         // A blank page, not a site page.
@@ -557,9 +579,10 @@ fun InstallBrowserDialog(
                         OutlinedButton(onClick = onClose) { Text("Close") }
                     }
                     Text(
-                        "kryo.to wants a browser check for this download. Tap Download on the page below. " +
-                            "An ad opens in your web browser, not in this window. Close the browser tab and " +
-                            "come back to Kryodeck, then tap Download again. When the file starts, " +
+                        "kryo.to wants a browser check for this download. The page is the desktop site, " +
+                            "shrunk to fit. Tap Download on the page, then tap Download in kryo.to's download " +
+                            "box. An ad opens in your web browser, not here. Close the browser and come back " +
+                            "to Kryodeck, then tap Download again. When the file starts, " +
                             "Kryodeck downloads it, checks it and installs it.",
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
