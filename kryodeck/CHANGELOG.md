@@ -2,6 +2,11 @@
 
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
+## Build 104
+- Found the real cause of the 9 Kings unpack error: the file is a .7z that uses 7-Zip's ARM64 branch filter (method ID 0x0A). The stack trace showed SevenZFile's Coders.addDecoder failing, not the zip reader. commons-compress 1.27.1 has no ARM64 filter, so it failed with "Unsupported compression method [10] used in ...".
+- Before opening a .7z, Kryodeck now adds the ARM64 filter to commons-compress by reflection, using XZ for Java's ARM64Options (already in the app). An unused filter slot (IA64) is re-pointed to ID 0x0A and its decoder is set to the ARM64 filter.
+- The .zip change to commons-compress ZipFile from build 101 stays (it handles zip64 and more methods).
+
 ## Build 103
 - Settings now shows the installed build at the top: "Kryodeck build N (DECKARD or Garden)".
 - Temp: the Downloads Details dialog records the build that failed ("Kryodeck build N"). If the old error card came from build 99, its Details text says 99; if build 101 threw it, it says 101.

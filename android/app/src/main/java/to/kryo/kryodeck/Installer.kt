@@ -408,8 +408,42 @@ object Installer {
         }
     }
 
+    /**
+     * Adds the 7-Zip ARM64 branch filter (method ID 0x0A) to commons-compress,
+     * which does not know it yet. kryo.to's 9 Kings .7z uses this filter, and
+     * SevenZFile failed with "Unsupported compression method [10] used in ...".
+     * The decoder is in XZ for Java (ARM64Options), which is already in the app.
+     * Done by reflection on our own library: an unused filter enum slot (IA64)
+     * is re-pointed to ID 0x0A, and its decoder in CODER_MAP is set to the
+     * ARM64 filter. Runs once per process; safe to call again.
+     */
+    private fun enableArm64Filter() {
+        if (arm64FilterReady) return
+        try {
+            val methodClass = Class.forName("org.apache.commons.compress.archivers.sevenz.SevenZMethod")
+            val constants: Array<*> = methodClass.enumConstants ?: return
+            val slot = constants.firstOrNull { (it as? Enum<*>)?.name == "BCJ_IA64_FILTER" } ?: return
+            val idField = methodClass.getDeclaredField("id")
+            idField.isAccessible = true
+            idField.set(slot, byteArrayOf(0x0A))
+            val coders = Class.forName("org.apache.commons.compress.archivers.sevenz.Coders")
+            val mapField = coders.getDeclaredField("CODER_MAP")
+            mapField.isAccessible = true
+            @Suppress("UNCHECKED_CAST")
+            val map = mapField.get(null) as MutableMap<Any, Any>
+            val bcj = Class.forName("org.apache.commons.compress.archivers.sevenz.Coders\$BCJDecoder")
+            val ctor = bcj.getDeclaredConstructor(org.tukaani.xz.FilterOptions::class.java)
+            ctor.isAccessible = true
+            map[slot] = ctor.newInstance(org.tukaani.xz.ARM64Options())
+            arm64FilterReady = true
+        } catch (e: Exception) {
+            // Leave it off; SevenZFile then gives its normal unsupported error.
+        }
+    }
+
     private suspend fun unzip7z(archive: File, dest: File) {
         val root = dest.canonicalFile
+        enableArm64Filter()
         SevenZFile(archive).use { sz ->
             var entry = sz.nextEntry
             while (entry != null) {
@@ -439,6 +473,10 @@ object Installer {
             }
         }
     }
+
+    // True after the 7-Zip ARM64 filter (0x0A) was added to commons-compress.
+    @Volatile
+    private var arm64FilterReady = false
 
     private fun safeName(s: String): String =
         s.trim().replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_").trim('.').take(80)
