@@ -2,6 +2,9 @@
 
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
+## Build 100
+- Fixed the install error "Unsupported compression method [10]" on 9 Kings. The download and its check passed; the unpacker failed. Android's streaming ZipInputStream lost its place on this zip (zip64 / data descriptors) and read a wrong method number. Unpacking .zip now uses commons-compress ZipFile, which reads the zip's central directory and handles zip64, data descriptors, stored, deflate, deflate64, bzip2, LZMA and XZ. A truly unsupported method now gives a clear message.
+
 ## Build 98
 - The ad is handled inside Kryodeck again (now that the download box height bug is fixed). An ad page, pop-up or redirect that leaves kryo.to is closed at once and the kryo.to game page is reloaded fresh; it does not go to the phone's browser.
 - The 700 ms unblur timer is back, so an ad overlay cannot leave the page blurred. The download box is not closed by it.

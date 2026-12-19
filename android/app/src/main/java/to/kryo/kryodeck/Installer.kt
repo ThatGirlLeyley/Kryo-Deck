@@ -5,6 +5,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.apache.commons.compress.archivers.sevenz.SevenZFile
+import org.apache.commons.compress.archivers.zip.UnsupportedZipFeatureException
+import org.apache.commons.compress.archivers.zip.ZipFile
 import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
@@ -13,7 +15,6 @@ import java.net.URLEncoder
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.UUID
-import java.util.zip.ZipInputStream
 
 /**
  * Install on the phone: takes a game from the kryo.to account and puts it in
@@ -375,26 +376,35 @@ object Installer {
 
     private suspend fun unzip(archive: File, dest: File) {
         val root = dest.canonicalFile
-        ZipInputStream(archive.inputStream().buffered()).use { zip ->
-            var e = zip.nextEntry
-            while (e != null) {
-                checkCancel()
-                val out = safeChild(dest, e.name)
-                if (out == root) {
-                    e = zip.nextEntry
-                    continue
-                }
-                if (e.isDirectory) {
-                    out.mkdirs()
-                } else {
-                    if (e.size > 0 && e.size > dest.usableSpace) {
-                        throw Exception("Not enough free space to unpack ${e.name}.")
+        // Read the zip from its central directory (commons-compress), not as a
+        // stream. Android's ZipInputStream lost its place on this game's zip
+        // (zip64/data descriptors) and reported a bogus "compression method [10]".
+        // This reader handles zip64, data descriptors and more methods
+        // (stored, deflate, deflate64, bzip2, LZMA, XZ).
+        try {
+            ZipFile.builder().setFile(archive).get().use { zip ->
+                val entries = zip.entries
+                while (entries.hasMoreElements()) {
+                    checkCancel()
+                    val e = entries.nextElement()
+                    val out = safeChild(dest, e.name)
+                    if (out == root) continue
+                    if (e.isDirectory) {
+                        out.mkdirs()
+                    } else {
+                        if (e.size > 0 && e.size > dest.usableSpace) {
+                            throw Exception("Not enough free space to unpack ${e.name}.")
+                        }
+                        out.parentFile?.mkdirs()
+                        zip.getInputStream(e).use { input ->
+                            out.outputStream().use { o -> input.copyTo(o, 64 * 1024) }
+                        }
                     }
-                    out.parentFile?.mkdirs()
-                    out.outputStream().use { o -> zip.copyTo(o, 64 * 1024) }
                 }
-                e = zip.nextEntry
             }
+        } catch (e: UnsupportedZipFeatureException) {
+            val how = e.method?.let { "$it (${it.code})" } ?: "unknown"
+            throw Exception("This .zip uses a compression method Kryodeck cannot unpack yet: $how. Download it in Kryoto Desktop.")
         }
     }
 
