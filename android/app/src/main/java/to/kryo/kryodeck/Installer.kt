@@ -403,8 +403,8 @@ object Installer {
                 }
             }
         } catch (e: UnsupportedZipFeatureException) {
-            val how = e.method?.let { "$it (${it.code})" } ?: "unknown"
-            throw Exception("This .zip uses a compression method Kryodeck cannot unpack yet: $how. Download it in Kryoto Desktop.")
+            val entry = try { e.entry?.name ?: "?" } catch (_: Exception) { "?" }
+            throw Exception("This .zip uses a compression method Kryodeck cannot unpack yet (${e.feature} in $entry). Download it in Kryoto Desktop.")
         }
     }
 
