@@ -2,6 +2,9 @@
 
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
+## Build 94
+- The download window now lays out kryo.to as the desktop page (desktop browser user agent, wide viewport, overview mode) and fits it to the phone screen. This stops the page and its ad pop-up from being squeezed into a thin phone-width layout.
+
 ## Build 93
 - Ad links now open in the phone's web browser. The kryo.to game page stays open in the download window, so the Download click and the page state are kept.
 - Pop-ups (window.open) and redirects to other sites also go to the browser. The download window never loads another site.

@@ -393,7 +393,13 @@ fun InstallBrowserDialog(
         WebView(ctx).apply {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
-            // Pop-ups (window.open) load in this view, so handleNavigation sends them to the browser.
+            // Lay out kryo.to as the desktop page it is, then fit it to the phone
+            // screen. Without this the desktop layout is squeezed into a phone-wide
+            // viewport, and the ad pop-up comes out as a thin line.
+            settings.useWideViewPort = true
+            settings.loadWithOverviewMode = true
+            settings.userAgentString =
+                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
             settings.setSupportMultipleWindows(false)
             CookieManager.getInstance().apply {
                 setAcceptCookie(true)
