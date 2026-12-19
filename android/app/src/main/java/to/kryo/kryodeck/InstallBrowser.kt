@@ -4,6 +4,8 @@ import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
@@ -311,8 +313,10 @@ fun InstallBrowserDialog(
     val token = remember { KryotoAccount.token(ctx) }
     val blockAds = remember { AdBlock.isEnabled(ctx) }
     var status by remember { mutableStateOf("Loading kryo.to...") }
-    // True after the window bounced back from an ad page, so the message can be shown.
+    // True after Back closed an ad overlay, so the message can be shown.
     var adClosed by remember { mutableStateOf(false) }
+    // Set after an ad was sent to the phone's browser, so the message can be shown.
+    var adInBrowser by remember { mutableStateOf(false) }
     // The page and the download listener can report the same link; send it once.
     val sentLink = remember { booleanArrayOf(false) }
     // Live page report, shown when "Report" is tapped. The WebView keeps its
@@ -355,29 +359,52 @@ fun InstallBrowserDialog(
         }
     }
 
-    // An ad page must never stay open: load the kryo.to game page fresh and say so.
-    // A fresh load (not goBack) clears any leftover modal or blur from the page.
-    fun bounceFromAd(view: WebView?) {
-        adClosed = true
-        status = "Back on the kryo.to game page. Tap Download again."
-        if (view == null) return
+    // Opens an ad or other site in the phone's own browser. The kryo.to game
+    // page stays open in this window, so its state and download click are kept.
+    fun openExternal(url: String) {
         try {
-            view.stopLoading()
-            view.clearHistory()
-            view.loadUrl(pageUrl)
-        } catch (_: Exception) {}
+            val i = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            ctx.startActivity(i)
+            adInBrowser = true
+            status = "Ad opened in your browser. Come back to Kryodeck and tap Download again."
+        } catch (e: Exception) {
+            status = "No browser could open the ad. Tap Download again."
+        }
+    }
+
+    // A main page that leaves kryo.to is an ad or another site. It never loads
+    // here: it goes to the phone's browser, and this window stays on kryo.to.
+    fun handleNavigation(url: String): Boolean {
+        if (isFileLink(url)) {
+            sendLink(url)
+            return true
+        }
+        if (!isWebUrl(url)) return true
+        if (!isKryotoPage(url)) {
+            openExternal(url)
+            return true
+        }
+        return false
     }
 
     val web = remember {
         WebView(ctx).apply {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
+            // Pop-ups (window.open) load in this view, so handleNavigation sends them to the browser.
+            settings.setSupportMultipleWindows(false)
             CookieManager.getInstance().apply {
                 setAcceptCookie(true)
                 setCookie("https://kryo.to", "kryo_session=$token; Path=/; Secure; HttpOnly")
                 flush()
             }
             webChromeClient = object : WebChromeClient() {
+                // Never open an ad in a second WebView window.
+                override fun onCreateWindow(view: WebView?, isDialog: Boolean, isUserGesture: Boolean, resultMsg: android.os.Message?): Boolean {
+                    return false
+                }
                 override fun onConsoleMessage(m: ConsoleMessage?): Boolean {
                     val lvl = m?.messageLevel()
                     if (m != null && (lvl == ConsoleMessage.MessageLevel.ERROR || lvl == ConsoleMessage.MessageLevel.WARNING)) {
@@ -389,11 +416,10 @@ fun InstallBrowserDialog(
             }
             webViewClient = object : WebViewClient() {
                 override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                    // Only page files are blocked here. A main-page navigation to an ad
+                    // host is handled in shouldOverrideUrlLoading and goes to the browser.
                     val u = request?.url?.toString()
-                    // Block only a main page on a blocked ad host. Page files (frames, scripts,
-                    // images) must load: kryo.to's own Download click shows an ad overlay, and
-                    // cutting its files leaves the page blurred with no way to close the ad.
-                    if (blockAds && u != null && request?.isForMainFrame == true && AdBlock.shouldBlock(ctx, u)) {
+                    if (blockAds && u != null && request?.isForMainFrame != true && AdBlock.shouldBlock(ctx, u)) {
                         return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
                     }
                     return super.shouldInterceptRequest(view, request)
@@ -401,49 +427,37 @@ fun InstallBrowserDialog(
 
                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                     val u = request?.url?.toString() ?: return false
-                    if (isFileLink(u)) {
-                        sendLink(u)
-                        return true
-                    }
-                    if (!isWebUrl(u)) return true
-                    // The page is left as it is: an ad page may load, and Back
-                    // returns to the game page. No automatic reload here, because
-                    // reloading the game page may reset kryo.to's download click.
-                    if (request.isForMainFrame && !isKryotoPage(u)) {
-                        status = "This is not the kryo.to game page. Press Back to go back to the game page."
-                    }
-                    return false
+                    return handleNavigation(u)
                 }
 
                 @Deprecated("Deprecated in Java")
                 override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
                     if (url == null) return false
-                    if (isFileLink(url)) {
-                        sendLink(url)
-                        return true
-                    }
-                    if (!isWebUrl(url)) return true
-                    if (!isKryotoPage(url)) {
-                        status = "This is not the kryo.to game page. Press Back to go back to the game page."
-                    }
-                    return false
+                    return handleNavigation(url)
                 }
 
                 override fun onPageFinished(view: WebView?, url: String?) {
                     if (isKryotoPage(url ?: "")) {
                         // Install the Back helper only. The page is not changed here.
                         try { view?.evaluateJavascript(AD_FIX_JS, null) } catch (_: Exception) {}
-                        status = if (adClosed) {
-                            adClosed = false
-                            "Back on the kryo.to game page. Tap Download again."
-                        } else {
-                            "Tap Download. If an ad page or blur shows, press Back: Kryodeck closes it and goes back to the game page."
+                        status = when {
+                            adInBrowser -> "Ad opened in your browser. Come back to Kryodeck and tap Download again."
+                            adClosed -> {
+                                adClosed = false
+                                "Back on the kryo.to game page. Tap Download again."
+                            }
+                            else -> "Tap Download. If an ad opens in your browser, close it and come back here. If a blur shows, press Back."
                         }
                     } else if (url == null || url.startsWith("about:") || url.startsWith("data:")) {
                         // A blank page, not a site page.
                     } else {
-                        // An ad page or another site. It stays open; Back closes it.
-                        status = "This is not the kryo.to game page. Press Back to go back to the game page."
+                        // A redirect that bypassed handleNavigation: send it to the browser.
+                        openExternal(url)
+                        try {
+                            view?.stopLoading()
+                            view?.clearHistory()
+                            view?.loadUrl(pageUrl)
+                        } catch (_: Exception) {}
                     }
                 }
             }
@@ -486,8 +500,13 @@ fun InstallBrowserDialog(
             } else {
                 val current = try { web.url } catch (e: Exception) { null }
                 if (current != null && current.startsWith("http") && !isKryotoPage(current)) {
-                    // An ad page or another site is showing: close it and reload the game page.
-                    bounceFromAd(web)
+                    // A redirect let an ad page load: send it to the browser and reload the game page.
+                    openExternal(current)
+                    try {
+                        web.stopLoading()
+                        web.clearHistory()
+                        web.loadUrl(pageUrl)
+                    } catch (_: Exception) {}
                 } else {
                     val js = "(function(){try{return window.__kryoAdTool ? window.__kryoAdTool.closeAd() : 'false'}catch(e){return 'false'}})()"
                     try {
@@ -533,8 +552,8 @@ fun InstallBrowserDialog(
                     }
                     Text(
                         "kryo.to wants a browser check for this download. Tap Download on the page below. " +
-                            "If an ad page or a blur shows, press Back: Kryodeck closes it and goes back to the " +
-                            "game page. Tap Download again. When the file starts, " +
+                            "An ad opens in your web browser, not in this window. Close the browser tab and " +
+                            "come back to Kryodeck, then tap Download again. When the file starts, " +
                             "Kryodeck downloads it, checks it and installs it.",
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,

@@ -2,6 +2,12 @@
 
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
+## Build 93
+- Ad links now open in the phone's web browser. The kryo.to game page stays open in the download window, so the Download click and the page state are kept.
+- Pop-ups (window.open) and redirects to other sites also go to the browser. The download window never loads another site.
+- Ad blocking now only blocks page files (frames, scripts, images) on ad hosts; a main-page link to an ad host goes to the browser.
+- Back on the game page still closes an ad overlay or removes its blur; with no ad, Back cancels the install. The page report stays.
+
 ## Build 92
 - Test change: no automatic action on the download page. The page is left as kryo.to makes it. No automatic reload when the page leaves kryo.to, no automatic unblur timer, and no automatic blur removal on page load.
 - An ad page or another site now stays open in the window. Press Back to close it and return to the game page.
