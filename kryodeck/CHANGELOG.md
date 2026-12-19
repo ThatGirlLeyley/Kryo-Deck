@@ -2,6 +2,10 @@
 
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
+## Build 96
+- The download box (`.kryo-modal-panel`) is no longer a thin line. Its `max-height: 90svh` limit came out as 0 in the WebView, so the panel collapsed to its 2 px border. Injected CSS now gives it `max-height: 86vh; height: auto`, and the backdrop scrolls when the box is tall.
+- The page report now shows `SVH90` (the computed height of a 90svh test element) and the modal's computed `maxH`, `h` and `overflow`.
+
 ## Build 95
 - The page report now reads kryo.to's own dialog (`.kryo-modal-backdrop`, the "Download 9 Kings" box): its text, layout and every button or link inside it. The button list limit is raised from 25 to 60.
 - Back now also closes kryo.to's dialog (it was not matched before) and removes its backdrop blur. Overlay lookup now matches `kryo-modal` classes.

@@ -151,6 +151,26 @@ private const val AD_FIX_JS = """(function(){
 })()"""
 
 /**
+ * kryo.to's download box (.kryo-modal-panel) limits its height with
+ * max-height: 90svh. In this WebView that limit came out as 0: the panel
+ * collapsed to its 2 px border, so the box looked like a thin line and its
+ * buttons sat below the screen. This style gives the panel a real height
+ * limit (vh) and lets the backdrop scroll when the box is taller than the
+ * screen.
+ */
+private const val MODAL_CSS_JS = """(function(){
+  try {
+    if (document.getElementById('kryo-deck-modal-css')) return;
+    var s = document.createElement('style');
+    s.id = 'kryo-deck-modal-css';
+    s.textContent = '.kryo-modal-panel{max-height:86vh !important;height:auto !important;}' +
+      '.kryo-modal-backdrop{overflow-y:auto !important;} ' +
+      '.kryo-modal-backdrop > .kryo-modal-panel{flex-shrink:0 !important;}';
+    (document.head || document.documentElement).appendChild(s);
+  } catch(e){}
+})()"""
+
+/**
  * Reports what the WebView page holds: the address, and the elements that blur
  * the page, sit fixed over it, are dialogs, frames or buttons. It also reads
  * open shadow roots (many ad scripts build their overlay there), the elements
@@ -216,6 +236,13 @@ private const val PROBE_JS = """(function(){
     out.push('URL: ' + location.href);
     out.push('TITLE: ' + (document.title || '').slice(0, 80));
     out.push('VIEW: ' + vw + 'x' + vh + ' state=' + document.readyState + ' vis=' + document.visibilityState + ' scrollY=' + Math.round(window.scrollY));
+    try {
+      var svhT = document.createElement('div');
+      svhT.style.cssText = 'position:absolute;visibility:hidden;height:90svh;width:1px';
+      (document.body || document.documentElement).appendChild(svhT);
+      out.push('SVH90: ' + getComputedStyle(svhT).height);
+      svhT.parentNode.removeChild(svhT);
+    } catch(e){ out.push('SVH90 error: ' + e); }
     var body = document.body;
     if (body) {
       out.push('BODY: class="' + (body.getAttribute('class') || '').slice(0, 100) + '" style="' + (body.getAttribute('style') || '').slice(0, 100) + '"');
@@ -269,7 +296,8 @@ private const val PROBE_JS = """(function(){
     for (var m = 0; m < mods.length && m < 4; m++) {
       var mo = mods[m];
       var mr = mo.getBoundingClientRect();
-      out.push('MODAL ' + m + ': ' + desc(mo));
+      var mst = getComputedStyle(mo);
+      out.push('MODAL ' + m + ': ' + desc(mo) + ' maxH=' + mst.maxHeight + ' h=' + mst.height + ' overflow=' + mst.overflowY);
       out.push('  TEXT: ' + (mo.textContent || '').split(/\s+/).join(' ').trim().slice(0, 300));
       var inner = mo.querySelectorAll('*');
       for (var q = 0; q < inner.length && q < 80; q++) {
@@ -466,7 +494,8 @@ fun InstallBrowserDialog(
 
                 override fun onPageFinished(view: WebView?, url: String?) {
                     if (isKryotoPage(url ?: "")) {
-                        // Install the Back helper only. The page is not changed here.
+                        // Fix the download box height and install the Back helper.
+                        try { view?.evaluateJavascript(MODAL_CSS_JS, null) } catch (_: Exception) {}
                         try { view?.evaluateJavascript(AD_FIX_JS, null) } catch (_: Exception) {}
                         status = when {
                             adInBrowser -> "Ad opened in your browser. Come back to Kryodeck and tap Download again."
