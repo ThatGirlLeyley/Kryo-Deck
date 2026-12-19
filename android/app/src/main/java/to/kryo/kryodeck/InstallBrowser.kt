@@ -140,9 +140,9 @@ private const val AD_FIX_JS = """(function(){
       if (closed) return 'true';
       return open ? 'open' : 'false';
     };
+    // No timer and no automatic unblur: the page is left as kryo.to made it.
+    // Back calls closeAd(), which unblurs and closes the overlay.
     window.__kryoAdTool = { unblur: unblur, closeAd: closeAd };
-    if (!window.__kryoAdTimer) window.__kryoAdTimer = setInterval(unblur, 700);
-    unblur();
   } catch(e){}
 })()"""
 
@@ -359,7 +359,7 @@ fun InstallBrowserDialog(
     // A fresh load (not goBack) clears any leftover modal or blur from the page.
     fun bounceFromAd(view: WebView?) {
         adClosed = true
-        status = "Ad closed. Back on the kryo.to game page. Tap Download again."
+        status = "Back on the kryo.to game page. Tap Download again."
         if (view == null) return
         try {
             view.stopLoading()
@@ -406,16 +406,11 @@ fun InstallBrowserDialog(
                         return true
                     }
                     if (!isWebUrl(u)) return true
-                    val mainFrame = request.isForMainFrame
-                    if (blockAds && AdBlock.shouldBlock(ctx, u)) {
-                        // Blocked ad file: a frame gets an empty answer; the main page goes back.
-                        if (mainFrame) bounceFromAd(view)
-                        return true
-                    }
-                    // The main page left kryo.to (an ad page or another site): go back by itself.
-                    if (mainFrame && !isKryotoPage(u)) {
-                        bounceFromAd(view)
-                        return true
+                    // The page is left as it is: an ad page may load, and Back
+                    // returns to the game page. No automatic reload here, because
+                    // reloading the game page may reset kryo.to's download click.
+                    if (request.isForMainFrame && !isKryotoPage(u)) {
+                        status = "This is not the kryo.to game page. Press Back to go back to the game page."
                     }
                     return false
                 }
@@ -429,27 +424,26 @@ fun InstallBrowserDialog(
                     }
                     if (!isWebUrl(url)) return true
                     if (!isKryotoPage(url)) {
-                        bounceFromAd(view)
-                        return true
+                        status = "This is not the kryo.to game page. Press Back to go back to the game page."
                     }
                     return false
                 }
 
                 override fun onPageFinished(view: WebView?, url: String?) {
                     if (isKryotoPage(url ?: "")) {
-                        // Keep ad overlays from leaving the page blurred.
+                        // Install the Back helper only. The page is not changed here.
                         try { view?.evaluateJavascript(AD_FIX_JS, null) } catch (_: Exception) {}
                         status = if (adClosed) {
                             adClosed = false
-                            "Ad closed. Back on the kryo.to game page. Tap Download again."
+                            "Back on the kryo.to game page. Tap Download again."
                         } else {
-                            "Tap Download. kryo.to's first click may open an ad: close the ad (Back), then tap Download again."
+                            "Tap Download. If an ad page or blur shows, press Back: Kryodeck closes it and goes back to the game page."
                         }
                     } else if (url == null || url.startsWith("about:") || url.startsWith("data:")) {
-                        // A blank blocked frame, not a page.
+                        // A blank page, not a site page.
                     } else {
-                        // Landed on an ad or another page: go back to the game page by itself.
-                        bounceFromAd(view)
+                        // An ad page or another site. It stays open; Back closes it.
+                        status = "This is not the kryo.to game page. Press Back to go back to the game page."
                     }
                 }
             }
@@ -539,8 +533,8 @@ fun InstallBrowserDialog(
                     }
                     Text(
                         "kryo.to wants a browser check for this download. Tap Download on the page below. " +
-                            "kryo.to's first click opens an ad: if an ad page opens, Kryodeck closes it and goes " +
-                            "back to the game page by itself. Tap Download again. When the file starts, " +
+                            "If an ad page or a blur shows, press Back: Kryodeck closes it and goes back to the " +
+                            "game page. Tap Download again. When the file starts, " +
                             "Kryodeck downloads it, checks it and installs it.",
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,

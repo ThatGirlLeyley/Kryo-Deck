@@ -2,6 +2,12 @@
 
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
+## Build 92
+- Test change: no automatic action on the download page. The page is left as kryo.to makes it. No automatic reload when the page leaves kryo.to, no automatic unblur timer, and no automatic blur removal on page load.
+- An ad page or another site now stays open in the window. Press Back to close it and return to the game page.
+- On the game page, Back closes an ad overlay (or removes its blur) and keeps the window open. With no ad, Back cancels the install as before.
+- The page report (Report button) stays, so the ad overlay can be read while it is on screen.
+
 ## Build 91
 - Download window: the page report is now behind a "Report" button at the top. The page keeps its full size, so the page layout is normal. The report copies with "Copy" and closes with "Back to page" (or Back).
 - The report now also reads open shadow roots (where many ad scripts put their overlay), the top elements at the screen center, elements added to the page after it loads, and it keeps the last report that had an overlay, so the ad can still be read after it closes.
