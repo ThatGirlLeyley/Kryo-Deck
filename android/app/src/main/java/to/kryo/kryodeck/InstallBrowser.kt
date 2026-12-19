@@ -617,7 +617,7 @@ fun InstallBrowserDialog(
                         "kryo.to wants a browser check for this download. Tap Download on the page, then " +
                             "tap Download in kryo.to's download box. If an ad page opens, Kryodeck closes it " +
                             "and goes back to the game page by itself. Tap Download again. When the file " +
-                            "starts, Kryodeck downloads it, checks it and installs it."
+                            "starts, Kryodeck downloads it, checks it and installs it.",
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 2.dp),
