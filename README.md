@@ -82,7 +82,7 @@ What it does now (v0.1, skeleton):
   commit 14bc474) is now bundled in the APK as `lib/arm64-v8a/libbox64.so` (built
   from source with `android/box64/build-box64-android.sh`); Settings > Frost
   has a "Test Box64" button that runs a tiny x86_64 test program from
-  the APK. Needs Android 9 or newer. SNOW (Wine) and DXVK and drivers are still to do. SNOW steps so far: a dynamic x86_64 test with the shipped x86_64 glibc (Settings > Frost > Test glibc), and a bundled Wine 11.23 x86_64 build (`assets/snow-wine.zip`, trimmed to the smallest set that runs a console Windows program, about 17 MB, unpacked to `kryoto/runtime/wine`) with a tiny Windows console test (Settings > Frost > Test SNOW). SNOW runs Wine on Box64 with the phone's own C library wrapped; the shipped x86_64 glibc does not run under Box64 on Android yet (it needs ld-linux internal symbols that Box64 lacks).
+  the APK. Needs Android 9 or newer. SNOW (Wine) and DXVK and drivers are still to do. SNOW steps so far: a dynamic x86_64 test with the shipped x86_64 glibc (Settings > Frost > Test glibc), and a bundled Wine 11.23 x86_64 build (`assets/snow-wine.zip`, full Wine DLL set without the .a dev files or winmd, about 95 MB, unpacked to `kryoto/runtime/wine`) with a tiny Windows console test (Settings > Frost > Test SNOW). SNOW runs Wine on Box64 with the phone's own C library wrapped; the shipped x86_64 glibc does not run under Box64 on Android yet (it needs ld-linux internal symbols that Box64 lacks).
 - **Cleanup (code kept, tab hidden for now):** pick a folder with Android's
   folder picker, scan for junk, delete ticked items after a confirm screen,
   and keep a short history. The Cleanup tab was replaced by the Store tab;

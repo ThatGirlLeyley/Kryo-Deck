@@ -141,7 +141,7 @@ object Wine {
     private const val SNOW_TEST_ASSET = "snow-test.exe"
     private const val SNOW_OK_MARK = "KRYODECK SNOW TEST OK"
     // Bump when snow-wine.zip changes so the phone unpacks the new Wine files.
-    private const val WINE_REV = "2"
+    private const val WINE_REV = "3"
 
     /** Where Wine lives: filesDir/kryoto/runtime/wine (same place KryotoPlayer expects). */
     fun wineDir(ctx: Context): File = File(File(ctx.filesDir, "kryoto/runtime"), "wine")

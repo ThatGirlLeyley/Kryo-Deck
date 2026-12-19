@@ -2,6 +2,11 @@
 
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
+## Build 107
+- SNOW now carries the full Wine 11.23 file set from the Kron4ek build: all x86_64 Windows DLLs (wininet, winhttp, secur32, crypt32, bcrypt, d3d9/10/11/12, dxgi, dwrite, vulkan-1 and the rest), all x86_64 Unix libraries (no .a dev files), and share/wine fonts. The earlier bundle only had the console minimum, so 9 Kings stopped at `wininet.dll.InternetOpenW` (wininet.dll was missing).
+- The patched files from the old bundle stay: bin/wine, bin/wineserver, ntdll.so (ktmp instead of /tmp) and the trimmed wine.inf.
+- WINE_REV is now 3, so the phone unpacks the new bundle on the next Play.
+
 ## Build 106
 - Temporary: Frost now keeps the last Play log (command, exe, prefix, and the last 12000 characters of Box64/Wine output, plus the exit code). After Play, the Games tab shows a "Play log" button with Copy and Close. It also shows whether the process already exited and with which code.
 
