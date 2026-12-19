@@ -2,6 +2,10 @@
 
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
+## Build 97
+- The report proved `SVH90: 0px`: this WebView returns 0 for the `svh` unit, so the download box `max-h-[90svh]` was 0 px tall. The earlier injected style did not win. Now `AD_FIX_JS` sets `max-height: none`, `height: auto`, `overflow: visible` inline (important) on every `.kryo-modal-panel`, and `overflow-y: auto` on `.kryo-modal-backdrop`, every 700 ms. The box gets its full height and the backdrop scrolls.
+- Reverted the desktop user agent and overview mode from build 94: with the real cause fixed, they made the view 890x206 and were not needed. The window is back to the phone-width layout.
+
 ## Build 96
 - The download box (`.kryo-modal-panel`) is no longer a thin line. Its `max-height: 90svh` limit came out as 0 in the WebView, so the panel collapsed to its 2 px border. Injected CSS now gives it `max-height: 86vh; height: auto`, and the backdrop scrolls when the box is tall.
 - The page report now shows `SVH90` (the computed height of a 90svh test element) and the modal's computed `maxH`, `h` and `overflow`.

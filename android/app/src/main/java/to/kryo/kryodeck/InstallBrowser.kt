@@ -144,9 +144,27 @@ private const val AD_FIX_JS = """(function(){
       if (closed) return 'true';
       return open ? 'open' : 'false';
     };
+    // kryo.to's download box sets max-height: 90svh. This WebView reports 0 for
+    // svh, so the box collapses to its 2 px border. Remove that limit inline
+    // (important) so the box gets its full height; the backdrop can scroll.
+    var fixPanels = function(){
+      var bds = document.querySelectorAll('.kryo-modal-backdrop');
+      for (var i = 0; i < bds.length; i++) {
+        bds[i].style.setProperty('overflow-y', 'auto', 'important');
+      }
+      var ps = document.querySelectorAll('.kryo-modal-panel');
+      for (var j = 0; j < ps.length; j++) {
+        ps[j].style.setProperty('max-height', 'none', 'important');
+        ps[j].style.setProperty('height', 'auto', 'important');
+        ps[j].style.setProperty('overflow', 'visible', 'important');
+      }
+      return ps.length;
+    };
+    fixPanels();
+    if (!window.__kryoPanelTimer) window.__kryoPanelTimer = setInterval(fixPanels, 700);
     // No timer and no automatic unblur: the page is left as kryo.to made it.
     // Back calls closeAd(), which unblurs and closes the overlay.
-    window.__kryoAdTool = { unblur: unblur, closeAd: closeAd };
+    window.__kryoAdTool = { unblur: unblur, closeAd: closeAd, fixPanels: fixPanels };
   } catch(e){}
 })()"""
 
@@ -443,13 +461,6 @@ fun InstallBrowserDialog(
         WebView(ctx).apply {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
-            // Lay out kryo.to as the desktop page it is, then fit it to the phone
-            // screen. Without this the desktop layout is squeezed into a phone-wide
-            // viewport, and the ad pop-up comes out as a thin line.
-            settings.useWideViewPort = true
-            settings.loadWithOverviewMode = true
-            settings.userAgentString =
-                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
             settings.setSupportMultipleWindows(false)
             CookieManager.getInstance().apply {
                 setAcceptCookie(true)
