@@ -11,13 +11,12 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -64,11 +63,30 @@ private const val AD_FIX_JS = """(function(){
         return r.width > window.innerWidth * 0.6 && r.height > window.innerHeight * 0.35;
       } catch(e){ return false; }
     };
-    var overlaySel = '[role="dialog"],[aria-modal="true"],[class*="backdrop-blur"],[style*="blur"],[data-state="open"][class*="fixed"]';
+    var roots = function(){
+      var out = [document];
+      var add = function(root){
+        try {
+          var els = root.querySelectorAll('*');
+          for (var i = 0; i < els.length; i++) {
+            if (els[i].shadowRoot) { out.push(els[i].shadowRoot); add(els[i].shadowRoot); }
+          }
+        } catch(e){}
+      };
+      add(document);
+      return out;
+    };
+    var each = function(sel, fn){
+      var rs = roots();
+      for (var k = 0; k < rs.length; k++) {
+        var els;
+        try { els = rs[k].querySelectorAll(sel); } catch(e){ continue; }
+        for (var i = 0; i < els.length; i++) fn(els[i]);
+      }
+    };
+    var overlaySel = '[role="dialog"],[aria-modal="true"],dialog[open],[class*="backdrop-blur"],[style*="blur"],[data-state="open"][class*="fixed"]';
     var unblur = function(){
-      var els = document.querySelectorAll('[class*="backdrop-blur"],[style*="blur"]');
-      for (var i = 0; i < els.length; i++) {
-        var el = els[i];
+      each('[class*="backdrop-blur"],[style*="blur"],dialog[open]', function(el){
         var st = getComputedStyle(el);
         var bf = st.backdropFilter || st.webkitBackdropFilter || '';
         if (bf && bf !== 'none' && bf.indexOf('blur') >= 0) {
@@ -80,24 +98,23 @@ private const val AD_FIX_JS = """(function(){
           if (!el.__kryoOrigFilter) el.__kryoOrigFilter = st.filter;
           el.style.setProperty('filter', 'none', 'important');
         }
-      }
+      });
     };
     var adOpen = function(){
-      var els = document.querySelectorAll(overlaySel);
-      for (var i = 0; i < els.length; i++) {
-        var el = els[i];
+      var open = false;
+      each(overlaySel, function(el){
+        if (open) return;
         var st = getComputedStyle(el);
-        if (st.display !== 'none' && st.visibility !== 'hidden' && big(el)) return true;
-      }
-      return false;
+        if (st.display !== 'none' && st.visibility !== 'hidden' && big(el)) open = true;
+      });
+      return open;
     };
     var closeAd = function(){
       var open = adOpen();
       unblur();
       var closed = false;
-      var btns = document.querySelectorAll('[role="dialog"] button,[aria-modal="true"] button,[class*="backdrop-blur"] button,[style*="blur"] button,[class*="backdrop-blur"] a');
-      for (var i = 0; i < btns.length; i++) {
-        var b = btns[i];
+      each('[role="dialog"] button,[aria-modal="true"] button,dialog[open] button,[class*="backdrop-blur"] button,[class*="backdrop-blur"] a,[style*="blur"] button,[style*="blur"] a', function(b){
+        if (closed) return;
         var label = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '')).toLowerCase();
         var text = (b.textContent || '').trim().toLowerCase();
         if (label.indexOf('close') >= 0 || label.indexOf('dismiss') >= 0 ||
@@ -106,21 +123,19 @@ private const val AD_FIX_JS = """(function(){
             text === 'no thanks' || text === 'close ad') {
           b.click();
           closed = true;
-          break;
         }
-      }
+      });
       if (!closed) {
         // No close button: hide the blurring backdrop layer so the page works again.
-        var layers = document.querySelectorAll('[class*="backdrop-blur"],[style*="blur"]');
-        for (var j = 0; j < layers.length; j++) {
-          var o = layers[j];
+        each('[class*="backdrop-blur"],[style*="blur"]', function(o){
+          if (closed) return;
           var st = getComputedStyle(o);
-          var bf = st.backdropFilter || st.webkitBackdropFilter || '';
+          var bf = o.__kryoOrigBf || st.backdropFilter || st.webkitBackdropFilter || '';
           if (big(o) && bf && bf.indexOf('blur') >= 0) {
             o.style.setProperty('display', 'none', 'important');
             closed = true;
           }
-        }
+        });
       }
       if (closed) return 'true';
       return open ? 'open' : 'false';
@@ -133,68 +148,135 @@ private const val AD_FIX_JS = """(function(){
 
 /**
  * Reports what the WebView page holds: the address, and the elements that blur
- * the page, sit fixed over it, are dialogs, frames or buttons. The download
- * window shows this text so the page and its ad overlay can be seen without
- * guessing. Read-only: it does not change the page.
+ * the page, sit fixed over it, are dialogs, frames or buttons. It also reads
+ * open shadow roots (many ad scripts build their overlay there), the elements
+ * on top at the screen center, and the last page change that added an element.
+ * The download window shows this text so the page and its ad overlay can be
+ * seen without guessing. Read-only: it does not change the page.
  */
 private const val PROBE_JS = """(function(){
   try {
-    var out = [];
     var vw = window.innerWidth, vh = window.innerHeight;
-    out.push('URL: ' + location.href);
-    out.push('TITLE: ' + (document.title || '').slice(0, 80));
-    out.push('VIEW: ' + vw + 'x' + vh + ' state=' + document.readyState + ' vis=' + document.visibilityState);
-    var body = document.body;
-    if (body) {
-      out.push('BODY: class="' + (body.getAttribute('class') || '').slice(0, 100) + '" style="' + (body.getAttribute('style') || '').slice(0, 100) + '"');
-      out.push('HTML: class="' + (document.documentElement.getAttribute('class') || '').slice(0, 100) + '" style="' + (document.documentElement.getAttribute('style') || '').slice(0, 100) + '"');
-    }
-    var all = body ? body.querySelectorAll('*') : [];
-    var desc = function(el) {
+    var desc = function(el){
       var st = getComputedStyle(el);
       var r = el.getBoundingClientRect();
-      var cls = (el.getAttribute('class') || '').replace(/\s+/g, ' ').trim().slice(0, 110);
+      var cls = (el.getAttribute('class') || '').split(/\s+/).join(' ').trim().slice(0, 110);
       var id = el.id ? ('#' + el.id) : '';
       var bf = el.__kryoOrigBf || st.backdropFilter || st.webkitBackdropFilter || '';
       var fl = el.__kryoOrigFilter || st.filter || '';
-      var txt = (el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 40);
+      var txt = (el.textContent || '').split(/\s+/).join(' ').trim().slice(0, 40);
       return '<' + el.tagName.toLowerCase() + id + (cls ? ' class="' + cls + '"' : '') + '> pos=' + st.position +
         ' z=' + st.zIndex + ' disp=' + st.display + ' op=' + st.opacity +
         ' bf=' + bf + ' filter=' + fl + ' ' + Math.round(r.width) + 'x' + Math.round(r.height) +
         '@' + Math.round(r.left) + ',' + Math.round(r.top) + (txt ? ' "' + txt + '"' : '');
     };
+    // Record elements added to the page after this script starts (ad nodes).
+    if (!window.__kryoAdded) {
+      window.__kryoAdded = [];
+      try {
+        var mo = new MutationObserver(function(list){
+          for (var i = 0; i < list.length; i++) {
+            var nodes = list[i].addedNodes;
+            for (var j = 0; j < nodes.length; j++) {
+              var n = nodes[j];
+              if (!n || n.nodeType !== 1) continue;
+              var t = n.tagName;
+              if (t === 'SCRIPT' || t === 'STYLE' || t === 'LINK' || t === 'META') continue;
+              var st = n.getAttribute('style') || '';
+              var line = '<' + t.toLowerCase() + (n.id ? '#' + n.id : '') +
+                ((n.getAttribute('class') || '').trim() ? ' class="' + (n.getAttribute('class') || '').slice(0, 90) + '"' : '') +
+                (st ? ' style="' + st.slice(0, 90) + '"' : '') +
+                ' ' + Math.round(n.getBoundingClientRect().width) + 'x' + Math.round(n.getBoundingClientRect().height) +
+                ' @' + new Date().toTimeString().slice(0, 8);
+              window.__kryoAdded.push(line);
+              if (window.__kryoAdded.length > 14) window.__kryoAdded.shift();
+            }
+          }
+        });
+        mo.observe(document.documentElement, { childList: true, subtree: true });
+      } catch(e){}
+    }
+    var all = [];
+    var collect = function(root){
+      try {
+        var els = root.querySelectorAll('*');
+        for (var i = 0; i < els.length; i++) {
+          var e = els[i];
+          all.push(e);
+          if (e.shadowRoot) collect(e.shadowRoot);
+        }
+      } catch(e){}
+    };
+    if (document.body) { all.push(document.body); collect(document.body); }
+    var out = [];
+    out.push('URL: ' + location.href);
+    out.push('TITLE: ' + (document.title || '').slice(0, 80));
+    out.push('VIEW: ' + vw + 'x' + vh + ' state=' + document.readyState + ' vis=' + document.visibilityState + ' scrollY=' + Math.round(window.scrollY));
+    var body = document.body;
+    if (body) {
+      out.push('BODY: class="' + (body.getAttribute('class') || '').slice(0, 100) + '" style="' + (body.getAttribute('style') || '').slice(0, 100) + '"');
+      out.push('HTML: class="' + (document.documentElement.getAttribute('class') || '').slice(0, 100) + '" style="' + (document.documentElement.getAttribute('style') || '').slice(0, 100) + '"');
+    }
     var blur = [], fixed = [], dialogs = [], frames = [], btns = [];
-    for (var i = 0; i < all.length; i++) {
-      var el = all[i];
+    var overlayOn = false;
+    for (var k = 0; k < all.length; k++) {
+      var el = all[k];
       var tag = el.tagName;
+      if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'META' || tag === 'LINK' || tag === 'HEAD') continue;
       var st = getComputedStyle(el);
       var cls = el.getAttribute('class') || '';
       var bf = el.__kryoOrigBf || st.backdropFilter || st.webkitBackdropFilter || '';
       var fl = el.__kryoOrigFilter || st.filter || '';
       var r = el.getBoundingClientRect();
       var area = r.width * r.height;
-      if ((bf.indexOf('blur') >= 0 || fl.indexOf('blur') >= 0) && blur.length < 6) blur.push(desc(el));
-      else if (/blur|backdrop/i.test(cls) && blur.length < 6) blur.push(desc(el));
-      var isOverlay = /dialog|modal|overlay|popup|backdrop|fixed|lightbox/i.test(cls) || el.getAttribute('role') === 'dialog' || el.getAttribute('aria-modal') === 'true';
-      if (st.position === 'fixed' && area > vw * vh * 0.05 && fixed.length < 10) fixed.push(desc(el));
-      if (isOverlay && st.display !== 'none' && area > vw * vh * 0.05 && dialogs.length < 8) dialogs.push(desc(el));
+      var shown = st.display !== 'none' && st.visibility !== 'hidden' && st.opacity !== '0';
+      var inShadow = !!el.getRootNode && el.getRootNode() !== document && el.getRootNode().host !== undefined;
+      if ((bf.indexOf('blur') >= 0 || fl.indexOf('blur') >= 0) && blur.length < 6) blur.push((inShadow ? '[shadow] ' : '') + desc(el));
+      else if (/blur|backdrop/i.test(cls) && blur.length < 6 && !inShadow) { /* skip normal page pills unless computed blur differs */ }
+      var isOverlay = /dialog|modal|overlay|popup|backdrop|fixed|lightbox|interstitial|promo|upsell|advert/i.test(cls) || el.getAttribute('role') === 'dialog' || el.getAttribute('aria-modal') === 'true' || tag === 'DIALOG';
+      var zi = parseInt(st.zIndex, 10);
+      if (st.position === 'fixed' && shown && area > vw * vh * 0.05) {
+        if (fixed.length < 14) fixed.push(desc(el));
+        if (zi >= 100 && area > vw * vh * 0.5 && !inShadow) overlayOn = true;
+      }
+      if (inShadow && shown && area > vw * vh * 0.25 && (st.position === 'fixed' || st.position === 'absolute')) {
+        if (fixed.length < 14) fixed.push('[shadow] ' + desc(el));
+        overlayOn = true;
+      }
+      if (isOverlay && shown && area > vw * vh * 0.05 && dialogs.length < 10) {
+        dialogs.push((inShadow ? '[shadow] ' : '') + desc(el));
+        if (tag === 'DIALOG' || zi >= 100) overlayOn = true;
+      }
       if (tag === 'IFRAME' && frames.length < 6) {
         frames.push('<iframe src="' + ((el.getAttribute('src') || '').slice(0, 160)) + '" ' + Math.round(r.width) + 'x' + Math.round(r.height) + '@' + Math.round(r.left) + ',' + Math.round(r.top) + ' disp=' + st.display + '>');
+        if (shown && area > vw * vh * 0.3) overlayOn = true;
       }
       if ((tag === 'BUTTON' || tag === 'A' || el.getAttribute('role') === 'button') && btns.length < 25) {
-        var bt = (el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 20);
+        var bt = (el.textContent || '').split(/\s+/).join(' ').trim().slice(0, 20);
         var al = (el.getAttribute('aria-label') || '').slice(0, 30);
-        if (st.display !== 'none' && r.width > 4 && r.height > 4) {
-          btns.push(tag.toLowerCase() + ' "' + bt + '" aria="' + al + '" ' + Math.round(r.width) + 'x' + Math.round(r.height) + '@' + Math.round(r.left) + ',' + Math.round(r.top));
+        if (shown && r.width > 4 && r.height > 4) {
+          btns.push((inShadow ? '[shadow] ' : '') + tag.toLowerCase() + ' "' + bt + '" aria="' + al + '" ' + Math.round(r.width) + 'x' + Math.round(r.height) + '@' + Math.round(r.left) + ',' + Math.round(r.top));
         }
       }
     }
+    out.push('--- ON TOP AT CENTER');
+    try {
+      var top = document.elementsFromPoint(Math.round(vw / 2), Math.round(vh / 2));
+      for (var t = 0; t < top.length && t < 5; t++) out.push((t === 0 ? '> ' : '  ') + desc(top[t]));
+      if (top.length && getComputedStyle(top[0]).position === 'fixed' && top[0].getBoundingClientRect().height > vh * 0.6) overlayOn = true;
+    } catch(e){ out.push('center error: ' + e); }
     out.push('--- BLUR (' + blur.length + ')'); out = out.concat(blur);
     out.push('--- FIXED (' + fixed.length + ')'); out = out.concat(fixed);
     out.push('--- DIALOG/OVERLAY (' + dialogs.length + ')'); out = out.concat(dialogs);
     out.push('--- IFRAMES (' + frames.length + ')'); out = out.concat(frames);
     out.push('--- BUTTONS/VISIBLE (' + btns.length + ')'); out = out.concat(btns);
-    return out.join('\n');
+    out.push('--- ADDED NODES (' + window.__kryoAdded.length + ')'); out = out.concat(window.__kryoAdded);
+    var cur = out.join('\n');
+    if (window.__kryoSnap && window.__kryoSnap.on) cur += '\n\n=== LAST SNAPSHOT WITH OVERLAY ===\n' + window.__kryoSnap.text;
+    if (overlayOn && cur !== (window.__kryoSnap ? window.__kryoSnap.text : '')) {
+      window.__kryoSnap = { on: true, text: out.join('\n') };
+    }
+    return cur;
   } catch (e) { return 'PROBE ERROR: ' + e; }
 })()"""
 
@@ -233,9 +315,11 @@ fun InstallBrowserDialog(
     var adClosed by remember { mutableStateOf(false) }
     // The page and the download listener can report the same link; send it once.
     val sentLink = remember { booleanArrayOf(false) }
-    // Live page report shown at the bottom of the window (address, overlay, buttons).
+    // Live page report, shown when "Report" is tapped. The WebView keeps its
+    // full size while the report is closed, so the page layout is normal.
     var diag by remember { mutableStateOf("") }
     var consoleLog by remember { mutableStateOf("") }
+    var showReport by remember { mutableStateOf(false) }
     fun sendLink(u: String) {
         if (!sentLink[0]) {
             sentLink[0] = true
@@ -397,29 +481,35 @@ fun InstallBrowserDialog(
         }
     }
 
+    val reportText = (if (diag.isBlank()) "Waiting for the page..." else diag) + consoleLog
+
     Dialog(
         // Back closes an open ad first and goes back to the game page. Only
         // when the game page is open with no ad does Back cancel the install.
         onDismissRequest = {
-            val current = try { web.url } catch (e: Exception) { null }
-            if (current != null && current.startsWith("http") && !isKryotoPage(current)) {
-                // An ad page or another site is showing: close it and reload the game page.
-                bounceFromAd(web)
+            if (showReport) {
+                showReport = false
             } else {
-                val js = "(function(){try{return window.__kryoAdTool ? window.__kryoAdTool.closeAd() : 'false'}catch(e){return 'false'}})()"
-                try {
-                    web.evaluateJavascript(js) { raw ->
-                        val res = raw?.trim('"') ?: "false"
-                        if (res == "true" || res == "open") {
-                            adClosed = true
-                            status = "Ad closed. Back on the kryo.to game page. Tap Download again."
-                        } else {
-                            val canGoBack = try { web.canGoBack() } catch (e: Exception) { false }
-                            if (canGoBack) web.goBack() else onClose()
+                val current = try { web.url } catch (e: Exception) { null }
+                if (current != null && current.startsWith("http") && !isKryotoPage(current)) {
+                    // An ad page or another site is showing: close it and reload the game page.
+                    bounceFromAd(web)
+                } else {
+                    val js = "(function(){try{return window.__kryoAdTool ? window.__kryoAdTool.closeAd() : 'false'}catch(e){return 'false'}})()"
+                    try {
+                        web.evaluateJavascript(js) { raw ->
+                            val res = raw?.trim('"') ?: "false"
+                            if (res == "true" || res == "open") {
+                                adClosed = true
+                                status = "Ad closed. Back on the kryo.to game page. Tap Download again."
+                            } else {
+                                val canGoBack = try { web.canGoBack() } catch (e: Exception) { false }
+                                if (canGoBack) web.goBack() else onClose()
+                            }
                         }
+                    } catch (e: Exception) {
+                        onClose()
                     }
-                } catch (e: Exception) {
-                    onClose()
                 }
             }
         },
@@ -427,73 +517,91 @@ fun InstallBrowserDialog(
     ) {
         Surface(Modifier.fillMaxSize()) {
             BlockTabKeysWhileOpen()
-            Column(
-                Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(12.dp),
-            ) {
-                // Close stays at the top, so the phone's bottom bar cannot hide it.
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
+            Box(Modifier.fillMaxSize()) {
+                Column(
+                    Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(12.dp),
                 ) {
+                    // Close stays at the top, so the phone's bottom bar cannot hide it.
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "Download $title",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 17.sp,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        OutlinedButton(onClick = { showReport = true }) { Text("Report") }
+                        Spacer(Modifier.width(6.dp))
+                        OutlinedButton(onClick = onClose) { Text("Close") }
+                    }
                     Text(
-                        "Download $title",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 17.sp,
-                        modifier = Modifier.weight(1f),
+                        "kryo.to wants a browser check for this download. Tap Download on the page below. " +
+                            "kryo.to's first click opens an ad: if an ad page opens, Kryodeck closes it and goes " +
+                            "back to the game page by itself. Tap Download again. When the file starts, " +
+                            "Kryodeck downloads it, checks it and installs it.",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 2.dp),
                     )
-                    Spacer(Modifier.width(8.dp))
-                    OutlinedButton(onClick = onClose) { Text("Close") }
-                }
-                Text(
-                    "kryo.to wants a browser check for this download. Tap Download on the page below. " +
-                        "kryo.to's first click opens an ad: if an ad page opens, Kryodeck closes it and goes " +
-                        "back to the game page by itself. Tap Download again. When the file starts, " +
-                        "Kryodeck downloads it, checks it and installs it.",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 2.dp),
-                )
-                Text(
-                    status,
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(top = 2.dp, bottom = 4.dp),
-                )
-                AndroidView(factory = { web }, modifier = Modifier.weight(1f).fillMaxWidth())
-                Spacer(Modifier.height(6.dp))
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
                     Text(
-                        "Page report (for fixing the ad). It updates while the page changes.",
+                        status,
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(top = 2.dp, bottom = 4.dp),
+                    )
+                    AndroidView(factory = { web }, modifier = Modifier.weight(1f).fillMaxWidth())
+                    Text(
+                        "Game: $slug",
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    OutlinedButton(onClick = {
-                        try {
-                            val cb = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            cb.setPrimaryClip(ClipData.newPlainText("Kryodeck page report", diag + consoleLog))
-                        } catch (_: Exception) {}
-                    }) { Text("Copy report", fontSize = 12.sp) }
-                }
-                SelectionContainer {
-                    Text(
-                        (if (diag.isBlank()) "Waiting for the page..." else diag) + consoleLog,
-                        fontSize = 9.sp,
-                        fontFamily = FontFamily.Monospace,
-                        modifier = Modifier.fillMaxWidth().height(170.dp).verticalScroll(rememberScrollState()),
+                        modifier = Modifier.padding(top = 4.dp),
                     )
                 }
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    "Game: $slug",
-                    fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 4.dp),
-                )
+                if (showReport) {
+                    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
+                        Column(
+                            Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(12.dp),
+                        ) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    "Page report",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 17.sp,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                OutlinedButton(onClick = {
+                                    try {
+                                        val cb = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                        cb.setPrimaryClip(ClipData.newPlainText("Kryodeck page report", reportText))
+                                    } catch (_: Exception) {}
+                                }) { Text("Copy") }
+                                Spacer(Modifier.width(6.dp))
+                                OutlinedButton(onClick = { showReport = false }) { Text("Back to page") }
+                            }
+                            Text(
+                                "Use Copy while the ad is on screen. It also keeps the last report that had an overlay.",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 2.dp, bottom = 4.dp),
+                            )
+                            SelectionContainer {
+                                Text(
+                                    reportText,
+                                    fontSize = 10.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    modifier = Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }

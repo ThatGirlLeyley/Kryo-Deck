@@ -2,6 +2,11 @@
 
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
+## Build 91
+- Download window: the page report is now behind a "Report" button at the top. The page keeps its full size, so the page layout is normal. The report copies with "Copy" and closes with "Back to page" (or Back).
+- The report now also reads open shadow roots (where many ad scripts put their overlay), the top elements at the screen center, elements added to the page after it loads, and it keeps the last report that had an overlay, so the ad can still be read after it closes.
+- The blur and Back scripts now also look inside open shadow roots and <dialog> elements.
+
 ## Build 90
 - Download window: new page report at the bottom of the window. It shows the address the WebView has loaded, and the page parts that blur the page, sit fixed over it, are dialogs, frames or buttons. It also shows page console errors. The report updates while the page changes. Tap "Copy report" to copy it, or take a screenshot.
 - The blur script now remembers the blur it removed, so the page report still shows the original blur values.
