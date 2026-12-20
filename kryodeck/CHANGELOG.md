@@ -2,7 +2,7 @@
 
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
-## Build 115
+## Build 108
 - Frost now carries the x86_64 host libraries the build 106 Play log showed missing: `libfreetype.so.6`, `libdbus-1.so.3` and `libresolv.so.2`, plus the libraries they need (`libpng16.so.16`, `libz.so.1`, `libbz2.so.1.0`, `libbrotlidec.so.1`, `libbrotlicommon.so.1`, `libsystemd.so.0`, `libcap.so.2`, `libgcrypt.so.20`, `libgpg-error.so.0`, `liblz4.so.1`, `liblzma.so.5`, `libzstd.so.1`). They are unmodified Ubuntu 24.04 amd64 files, copied from the APK to `x64/lib` like the glibc files.
 - Box64 has native wrappers for some of these names but Android has no such libraries. Frost now sets `BOX64_EMULATED_LIBS` so Box64 uses the x86_64 copies from `x64/lib`. Test SNOW now also copies the x64 libs when they are new.
 - Licenses: `libresolv` (LGPL-2.1+), `libsystemd` (LGPL-2.1+), `libgcrypt` (LGPL-2.1+ library), `libgpg-error` (LGPL-2.1+) and `libbrotli` (MIT) are on the allowed list. FreeType (FTL), D-Bus (AFL-2.1), libpng, bzip2, libcap and libzstd (BSD-3), liblz4 (BSD-2) and liblzma are permissive or public domain, but not on the current four-license list; no GPL option is used. Details in `THIRD_PARTY_NOTICES.md` and the to-do below.
