@@ -2,6 +2,11 @@
 
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
+## Build 115
+- Frost now carries the x86_64 host libraries the build 106 Play log showed missing: `libfreetype.so.6`, `libdbus-1.so.3` and `libresolv.so.2`, plus the libraries they need (`libpng16.so.16`, `libz.so.1`, `libbz2.so.1.0`, `libbrotlidec.so.1`, `libbrotlicommon.so.1`, `libsystemd.so.0`, `libcap.so.2`, `libgcrypt.so.20`, `libgpg-error.so.0`, `liblz4.so.1`, `liblzma.so.5`, `libzstd.so.1`). They are unmodified Ubuntu 24.04 amd64 files, copied from the APK to `x64/lib` like the glibc files.
+- Box64 has native wrappers for some of these names but Android has no such libraries. Frost now sets `BOX64_EMULATED_LIBS` so Box64 uses the x86_64 copies from `x64/lib`. Test SNOW now also copies the x64 libs when they are new.
+- Licenses: `libresolv` (LGPL-2.1+), `libsystemd` (LGPL-2.1+), `libgcrypt` (LGPL-2.1+ library), `libgpg-error` (LGPL-2.1+) and `libbrotli` (MIT) are on the allowed list. FreeType (FTL), D-Bus (AFL-2.1), libpng, bzip2, libcap and libzstd (BSD-3), liblz4 (BSD-2) and liblzma are permissive or public domain, but not on the current four-license list; no GPL option is used. Details in `THIRD_PARTY_NOTICES.md` and the to-do below.
+
 ## To-do (future updates)
 - GPU drivers: Kryodeck does not ship a Turnip driver yet. One checked link (Kryo-Deck) was the game launcher itself, not a driver. Turnip driver packages to look at later for Adreno 6xx/7xx (includes Adreno 619 on the Moto G 5G 2024): The412Banner/Banners-Turnip (Standard build), Droid-Deck/Drivers-CI (DD-Turnip weekly builds, Android + Linux), and K11MCH1/DroidDeck-Turnip-Drivers (source fork). Check the license of any driver before bundling it, and test it on real phones only.
 - License check (2026-12-20): none of the three can be bundled now under the Kryodeck rule (no GPL code; only MIT/zlib/LGPL-2.1/Apache-2.0 runtime parts).
@@ -9,6 +14,7 @@ Newest first. This file also appears at the bottom of each beta release on GitHu
   - Droid-Deck/Drivers-CI: the repo has no license file, but its README and the driver ZIP `NOTICE` say the drivers are Mesa (MIT) with a GPL-3.0 patch set, "and so are these drivers". The ZIP includes GPL-3.0.txt. Not allowed.
   - K11MCH1/DroidDeck-Turnip-Drivers: a Mesa fork. Its pipeline code, the imported Banner patches and the DroidDeck Linux patches are GPL-3.0. It makes Linux ARM64 zips only, no Android driver releases. Not allowed, and not for Android.
   - Later options: build Turnip ourselves from upstream Mesa (MIT, with a few files under other Mesa licenses to check) with our own build script and no GPL patches; or ask the authors to relicense their patches; or change the rule. Tests on real phones only.
+- Rule note (2026-12-20): to run Wine, build 115 adds unmodified Ubuntu 24.04 host libraries under FTL (FreeType), AFL-2.1 (D-Bus), libpng, bzip2, BSD-2/3 and public domain. None is copyleft and no GPL option is used, but they are not on the allowed list (MIT/zlib/LGPL-2.1/Apache-2.0). Decide later: add these permissive licenses to the list, or find another way for FreeType and D-Bus.
 
 ## Build 107
 - SNOW now carries the full Wine 11.23 file set from the Kron4ek build: all x86_64 Windows DLLs (wininet, winhttp, secur32, crypt32, bcrypt, d3d9/10/11/12, dxgi, dwrite, vulkan-1 and the rest), all x86_64 Unix libraries (no .a dev files), and share/wine fonts. The earlier bundle only had the console minimum, so 9 Kings stopped at `wininet.dll.InternetOpenW` (wininet.dll was missing).

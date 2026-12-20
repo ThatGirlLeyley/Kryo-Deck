@@ -55,6 +55,38 @@ shared libraries, unmodified, in the APK assets under `x64libs/`.
 - Licenses: https://www.gnu.org/licenses/lgpl-2.1.html, https://gcc.gnu.org/onlinedocs/libstdc++/manual/license.html
 - The tiny test program `hello-dyn.x86_64` is Kryodeck's own code.
 
+# x86_64 host libraries for SNOW (FreeType, D-Bus, resolver and dependencies)
+
+To start Windows programs, Wine's Unix modules load more x86_64 libraries that
+Android does not have. Frost carries these unmodified Ubuntu 24.04 (noble)
+amd64 libraries in the same `x64libs/` APK folder and tells Box64 to emulate
+them (`BOX64_EMULATED_LIBS`), with the libraries above as their only
+libc/libm/ld-linux dependencies.
+
+- `libresolv.so.2` - glibc 2.39 (`libc6` 2.39-0ubuntu8.12), LGPL-2.1-or-later. Needs `libc.so.6`.
+- `libfreetype.so.6` - `libfreetype6` 2.13.2+dfsg-1ubuntu0.2, FreeType License (FTL, a permissive BSD-style license) or GPL-2.0-or-later; Kryodeck uses the FTL option. Needs `libpng16.so.16`, `libz.so.1`, `libbz2.so.1.0`, `libbrotlidec.so.1`, `libc.so.6`.
+- `libdbus-1.so.3` - `libdbus-1-3` 1.14.10-4ubuntu4.2, Academic Free License 2.1 (AFL-2.1, permissive) or GPL-2.0-or-later; Kryodeck uses the AFL-2.1 option. Needs `libsystemd.so.0`, `libc.so.6`.
+- `libpng16.so.16` - `libpng16-16t64` 1.6.43-5ubuntu0.7, libpng license (permissive, zlib-like). Needs `libz.so.1`, `libm.so.6`, `libc.so.6`.
+- `libz.so.1` - `zlib1g` 1:1.3.dfsg-3.1ubuntu2.3, Zlib license.
+- `libbz2.so.1.0` - `libbz2-1.0` 1.0.8-5.1ubuntu0.1, bzip2 license (BSD-style, permissive).
+- `libbrotlidec.so.1`, `libbrotlicommon.so.1` - `libbrotli1` 1.1.0-2ubuntu0.1, MIT license.
+- `libsystemd.so.0` - `libsystemd0` 255.4-1ubuntu8.19, LGPL-2.1-or-later. Needs `libcap.so.2`, `libgcrypt.so.20`, `liblz4.so.1`, `liblzma.so.5`, `libzstd.so.1`.
+- `libcap.so.2` - `libcap2` 1:2.66-5ubuntu2.4, BSD-3-Clause or GPL-2.0; Kryodeck uses BSD-3-Clause.
+- `libgcrypt.so.20` - `libgcrypt20` 1.10.3-2ubuntu0.2, LGPL-2.1-or-later (the library; its manual and tools are GPL-2.0-or-later but are not shipped). Needs `libgpg-error.so.0`.
+- `libgpg-error.so.0` - `libgpg-error0` 1.47-3build2.1, LGPL-2.1-or-later.
+- `liblz4.so.1` - `liblz4-1` 1.9.4-1build1.1, BSD-2-Clause.
+- `liblzma.so.5` - `liblzma5` 5.6.1+really5.4.5-1ubuntu0.4, LGPL-2.1-or-later / public domain (the non-library tool files are GPL-2.0-or-later and are not shipped).
+- `libzstd.so.1` - `libzstd1` 1.5.5+dfsg2-2build1.1, BSD-3-Clause or GPL-2.0; Kryodeck uses BSD-3-Clause.
+
+All are runtime libraries used unmodified as separate shared libraries; no GPL
+option is used. `libresolv`, `libsystemd`, `libgcrypt` and `libgpg-error` are
+LGPL-2.1-or-later, which is on the Kryodeck allowed list. The permissive
+licenses FTL, AFL-2.1, libpng, bzip2, BSD-2-Clause and BSD-3-Clause are not on
+the current list (MIT, zlib, LGPL-2.1, Apache-2.0); see the changelog to-do.
+
+- Source packages and copyright files: https://packages.ubuntu.com/noble/ (names and versions above)
+- License texts: each package's `/usr/share/doc/<package>/copyright`
+
 # SNOW (Wine)
 
 SNOW (Software Not On Windows) is Frost's name for its Wine layer. It carries

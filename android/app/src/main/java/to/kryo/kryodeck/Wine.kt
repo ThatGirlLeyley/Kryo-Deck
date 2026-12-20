@@ -20,7 +20,9 @@ import java.util.zip.ZipInputStream
  *
  * Assets:
  *   hello-dyn.x86_64     - Kryodeck's own tiny dynamic x86_64 test program
- *   x64libs/             - x86_64 glibc runtime (LGPL-2.1+, from Ubuntu 24.04)
+ *   x64libs/             - x86_64 glibc runtime (LGPL-2.1+, from Ubuntu 24.04) and
+ *                          the host libraries Wine loads (FreeType, D-Bus, resolver
+ *                          and their dependencies), unmodified from Ubuntu 24.04
  */
 object Wine {
     const val MIN_API = Box64.MIN_API
@@ -29,6 +31,22 @@ object Wine {
     private val LIBS = listOf(
         "ld-linux-x86-64.so.2", "libc.so.6", "libm.so.6", "libdl.so.2",
         "libpthread.so.0", "librt.so.1", "libgcc_s.so.1",
+        // Wine's Unix modules ask for these (build 106 Play log) and need their deps:
+        // FreeType with zlib, bzip2, libpng and Brotli; D-Bus with systemd, cap,
+        // gcrypt, gpg-error, lz4, lzma and zstd; and the glibc resolver.
+        "libresolv.so.2", "libfreetype.so.6", "libdbus-1.so.3",
+        "libpng16.so.16", "libz.so.1", "libbz2.so.1.0", "libbrotlidec.so.1",
+        "libbrotlicommon.so.1", "libsystemd.so.0", "libcap.so.2", "libgcrypt.so.20",
+        "libgpg-error.so.0", "liblz4.so.1", "liblzma.so.5", "libzstd.so.1",
+    )
+
+    // Box64 has native (Android) wrappers for some of these names, but Android has no
+    // such libraries. These names make Box64 use the x86_64 copies in libDir instead.
+    private val EMULATED_LIBS = listOf(
+        "libresolv.so.2", "libfreetype.so.6", "libdbus-1.so.3",
+        "libpng16.so.16", "libz.so.1", "libbz2.so.1.0", "libbrotlidec.so.1",
+        "libbrotlicommon.so.1", "libsystemd.so.0", "libcap.so.2", "libgcrypt.so.20",
+        "libgpg-error.so.0", "liblz4.so.1", "liblzma.so.5", "libzstd.so.1",
     )
     private const val OK_MARK = "KRYODECK GLIBC TEST OK"
 
@@ -272,6 +290,9 @@ object Wine {
         // libgcc_s.so.1. Box64 takes the x86_64 one from our x64 lib
         // folder, so it must be in BOX64_LD_LIBRARY_PATH.
         env["BOX64_LD_LIBRARY_PATH"] = libDir(ctx).absolutePath
+        // FreeType, D-Bus, the resolver and their deps are x86_64 libraries from
+        // our x64 lib folder, not Android libraries. Box64 emulates them.
+        env["BOX64_EMULATED_LIBS"] = EMULATED_LIBS.joinToString(":")
         return env
     }
 
@@ -415,6 +436,7 @@ object Wine {
         val lib = Box64.libFile(ctx)
             ?: return@withContext "libbox64.so is not in the native library folder of this install."
         try {
+            ensureX64Libs(ctx)
             if (!isWineReady(ctx)) extractWine(ctx)
         } catch (e: Exception) {
             return@withContext "Could not unpack SNOW: ${e.message ?: e.javaClass.simpleName}"
