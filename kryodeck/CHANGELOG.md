@@ -13,6 +13,14 @@ Newest first. This file also appears at the bottom of each beta release on GitHu
 - Box64 has native wrappers for some of these names but Android has no such libraries. Frost now sets `BOX64_EMULATED_LIBS` so Box64 uses the x86_64 copies from `x64/lib`. Test SNOW now also copies the x64 libs when they are new.
 - Licenses: `libresolv` (LGPL-2.1+), `libsystemd` (LGPL-2.1+), `libgcrypt` (LGPL-2.1+ library), `libgpg-error` (LGPL-2.1+) and `libbrotli` (MIT) are on the allowed list. FreeType (FTL), D-Bus (AFL-2.1), libpng, bzip2, libcap and libzstd (BSD-3), liblz4 (BSD-2) and liblzma are permissive or public domain, but not on the current four-license list; no GPL option is used. Details in `THIRD_PARTY_NOTICES.md` and the to-do below.
 
+## Roadmap
+- Late January to early February 2027: the AYN Thor handheld arrives. Do not start Thor work before then (there is no Thor test device yet). When it arrives:
+  - Test the Garden build (`kryodeck-Garden.apk`) on the Thor and add the Thor to the handheld device list.
+  - Check its GPU and driver needs, and fork or tune the Kryodeck handheld driver set for it.
+  - Pick a Turnip driver route (see the to-do below) and test it on the Thor.
+  - Test Frost (Box64 + SNOW) on the Thor, with 9 Kings as the first game.
+- Before that date, keep working on Frost for 9 Kings on the Pixel 8a (display, DXVK, Vulkan driver) and on the to-do items below.
+
 ## To-do (future updates)
 - GPU drivers: Kryodeck does not ship a Turnip driver yet. One checked link (Kryo-Deck) was the game launcher itself, not a driver. Turnip driver packages to look at later for Adreno 6xx/7xx (includes Adreno 619 on the Moto G 5G 2024): The412Banner/Banners-Turnip (Standard build), Droid-Deck/Drivers-CI (DD-Turnip weekly builds, Android + Linux), and K11MCH1/DroidDeck-Turnip-Drivers (source fork). Check the license of any driver before bundling it, and test it on real phones only.
 - License check (2026-12-20): none of the three can be bundled now under the Kryodeck rule (no GPL code; only MIT/zlib/LGPL-2.1/Apache-2.0 runtime parts).
