@@ -21,43 +21,52 @@ import java.util.zip.ZipInputStream
  * Assets:
  *   hello-dyn.x86_64     - Kryodeck's own tiny dynamic x86_64 test program
  *   x64libs/             - x86_64 glibc runtime (LGPL-2.1+, from Ubuntu 24.04) and
- *                          the host libraries Wine loads (FreeType, D-Bus, resolver
- *                          and their dependencies), unmodified from Ubuntu 24.04
+ *                          FreeType with its dependencies (fonts), unmodified
+ *                          from Ubuntu 24.04
  */
 object Wine {
     const val MIN_API = Box64.MIN_API
     private const val TEST_ASSET = "hello-dyn.x86_64"
     private const val LIBS_ASSET_DIR = "x64libs"
+    // FreeType and the libraries it needs. Wine's win32u.so and dwrite.so load
+    // libfreetype.so.6 for fonts. D-Bus and the resolver stay out: Wine only uses
+    // them on demand (mountmgr, winebth, dnsapi), and the glibc libresolv.so.2
+    // and libgpg-error.so.0 (through libdbus -> libsystemd -> libgcrypt) need
+    // glibc-private or gettext symbols that Box64's wrapped Android libc does
+    // not export (build 108 Play log).
+    private val FREETYPE_LIBS = listOf(
+        "libfreetype.so.6", "libpng16.so.16", "libz.so.1", "libbz2.so.1.0",
+        "libbrotlidec.so.1", "libbrotlicommon.so.1",
+    )
     private val LIBS = listOf(
         "ld-linux-x86-64.so.2", "libc.so.6", "libm.so.6", "libdl.so.2",
         "libpthread.so.0", "librt.so.1", "libgcc_s.so.1",
-        // Wine's Unix modules ask for these (build 106 Play log) and need their deps:
-        // FreeType with zlib, bzip2, libpng and Brotli; D-Bus with systemd, cap,
-        // gcrypt, gpg-error, lz4, lzma and zstd; and the glibc resolver.
-        "libresolv.so.2", "libfreetype.so.6", "libdbus-1.so.3",
-        "libpng16.so.16", "libz.so.1", "libbz2.so.1.0", "libbrotlidec.so.1",
-        "libbrotlicommon.so.1", "libsystemd.so.0", "libcap.so.2", "libgcrypt.so.20",
-        "libgpg-error.so.0", "liblz4.so.1", "liblzma.so.5", "libzstd.so.1",
-    )
+    ) + FREETYPE_LIBS
 
     // Box64 has native (Android) wrappers for some of these names, but Android has no
     // such libraries. These names make Box64 use the x86_64 copies in libDir instead.
-    private val EMULATED_LIBS = listOf(
-        "libresolv.so.2", "libfreetype.so.6", "libdbus-1.so.3",
-        "libpng16.so.16", "libz.so.1", "libbz2.so.1.0", "libbrotlidec.so.1",
-        "libbrotlicommon.so.1", "libsystemd.so.0", "libcap.so.2", "libgcrypt.so.20",
-        "libgpg-error.so.0", "liblz4.so.1", "liblzma.so.5", "libzstd.so.1",
-    )
+    private val EMULATED_LIBS = FREETYPE_LIBS
+
+    // Bump when the x64libs set changes, so the phone removes old files and copies the new set.
+    private const val X64_REV = "2"
     private const val OK_MARK = "KRYODECK GLIBC TEST OK"
 
     /** Runtime folder for the x86_64 Linux layer: filesDir/kryoto/runtime/x64. */
     fun rootDir(ctx: Context): File = File(File(ctx.filesDir, "kryoto"), "runtime/x64")
     fun libDir(ctx: Context): File = File(rootDir(ctx), "lib")
 
-    /** Copies the x86_64 glibc libraries out of the APK if they are not there yet. */
+    private fun x64RevFile(ctx: Context): File = File(libDir(ctx), ".kryodeck-x64-rev")
+
+    /** Copies the x86_64 Linux libraries out of the APK if they are not there yet. */
     private fun ensureX64Libs(ctx: Context) {
         val libs = libDir(ctx)
         libs.mkdirs()
+        val rev = x64RevFile(ctx)
+        val current = rev.isFile && rev.readText().trim() == X64_REV
+        if (!current) {
+            // New set: drop old libraries so removed or changed files do not stay.
+            libs.listFiles()?.forEach { if (it.isFile && it.name.contains(".so")) it.delete() }
+        }
         for (name in LIBS) {
             val dst = File(libs, name)
             if (!dst.isFile || dst.length() == 0L) {
@@ -66,6 +75,7 @@ object Wine {
             dst.setReadable(true, false)
             dst.setExecutable(true, false)
         }
+        if (!current) rev.writeText(X64_REV)
     }
 
     /** Copies the test program and the x86_64 glibc libraries out of the APK. */

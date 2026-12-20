@@ -2,6 +2,12 @@
 
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
+## Build 109
+- Removed `libresolv.so.2` and `libdbus-1.so.3` (and the D-Bus chain: systemd, cap, gcrypt, gpg-error, lz4, lzma, zstd) again. The build 108 Play log showed `libresolv.so.2` needs glibc-private symbols of `libc.so.6`, and `libgpg-error.so.0` needs gettext calls (`bindtextdomain`, `dcgettext`) that Box64's wrapped Android libc does not have. Wine's Unix modules only load D-Bus and the resolver on demand (mountmgr, winebth, dnsapi), so they are not needed to start.
+- Frost now ships only FreeType and its dependencies for fonts (`libfreetype.so.6`, `libpng16.so.16`, `libz.so.1`, `libbz2.so.1.0`, `libbrotlidec.so.1`, `libbrotlicommon.so.1`). Wine's `win32u.so` and `dwrite.so` load FreeType, and the build 108 log showed no errors for these files.
+- `x64libs` has a version marker (`X64_REV` 2): when the set changes, the phone deletes the old files in `x64/lib` and copies the new set, so the files from build 108 do not stay.
+- Licenses now: Zlib and MIT (Brotli) are on the allowed list; FreeType (FTL), libpng and bzip2 are permissive and not GPL, but not on the four-license list. Details in `THIRD_PARTY_NOTICES.md`.
+
 ## Build 108
 - Frost now carries the x86_64 host libraries the build 106 Play log showed missing: `libfreetype.so.6`, `libdbus-1.so.3` and `libresolv.so.2`, plus the libraries they need (`libpng16.so.16`, `libz.so.1`, `libbz2.so.1.0`, `libbrotlidec.so.1`, `libbrotlicommon.so.1`, `libsystemd.so.0`, `libcap.so.2`, `libgcrypt.so.20`, `libgpg-error.so.0`, `liblz4.so.1`, `liblzma.so.5`, `libzstd.so.1`). They are unmodified Ubuntu 24.04 amd64 files, copied from the APK to `x64/lib` like the glibc files.
 - Box64 has native wrappers for some of these names but Android has no such libraries. Frost now sets `BOX64_EMULATED_LIBS` so Box64 uses the x86_64 copies from `x64/lib`. Test SNOW now also copies the x64 libs when they are new.
@@ -14,7 +20,7 @@ Newest first. This file also appears at the bottom of each beta release on GitHu
   - Droid-Deck/Drivers-CI: the repo has no license file, but its README and the driver ZIP `NOTICE` say the drivers are Mesa (MIT) with a GPL-3.0 patch set, "and so are these drivers". The ZIP includes GPL-3.0.txt. Not allowed.
   - K11MCH1/DroidDeck-Turnip-Drivers: a Mesa fork. Its pipeline code, the imported Banner patches and the DroidDeck Linux patches are GPL-3.0. It makes Linux ARM64 zips only, no Android driver releases. Not allowed, and not for Android.
   - Later options: build Turnip ourselves from upstream Mesa (MIT, with a few files under other Mesa licenses to check) with our own build script and no GPL patches; or ask the authors to relicense their patches; or change the rule. Tests on real phones only.
-- Rule note (2026-12-20): to run Wine, build 115 adds unmodified Ubuntu 24.04 host libraries under FTL (FreeType), AFL-2.1 (D-Bus), libpng, bzip2, BSD-2/3 and public domain. None is copyleft and no GPL option is used, but they are not on the allowed list (MIT/zlib/LGPL-2.1/Apache-2.0). Decide later: add these permissive licenses to the list, or find another way for FreeType and D-Bus.
+- Rule note (2026-12-20): to run Wine, builds 108/109 add unmodified Ubuntu 24.04 host libraries under FTL (FreeType), libpng and bzip2 (D-Bus and the resolver were dropped in build 109). None is copyleft and no GPL option is used, but these three permissive licenses are not on the allowed list (MIT/zlib/LGPL-2.1/Apache-2.0). Decide later: add them to the list, or find another way for FreeType fonts.
 
 ## Build 107
 - SNOW now carries the full Wine 11.23 file set from the Kron4ek build: all x86_64 Windows DLLs (wininet, winhttp, secur32, crypt32, bcrypt, d3d9/10/11/12, dxgi, dwrite, vulkan-1 and the rest), all x86_64 Unix libraries (no .a dev files), and share/wine fonts. The earlier bundle only had the console minimum, so 9 Kings stopped at `wininet.dll.InternetOpenW` (wininet.dll was missing).
