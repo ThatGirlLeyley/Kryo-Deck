@@ -2,6 +2,9 @@
 
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
+## To-do (future updates)
+- GPU drivers: Kryodeck does not ship a Turnip driver yet. One checked link (Kryo-Deck) was the game launcher itself, not a driver. Turnip driver packages to look at later for Adreno 6xx/7xx (includes Adreno 619 on the Moto G 5G 2024): The412Banner/Banners-Turnip (Standard build), Droid-Deck/Drivers-CI (DD-Turnip weekly builds, Android + Linux), and K11MCH1/DroidDeck-Turnip-Drivers (source fork). Check the license of any driver before bundling it, and test it on real phones only.
+
 ## Build 107
 - SNOW now carries the full Wine 11.23 file set from the Kron4ek build: all x86_64 Windows DLLs (wininet, winhttp, secur32, crypt32, bcrypt, d3d9/10/11/12, dxgi, dwrite, vulkan-1 and the rest), all x86_64 Unix libraries (no .a dev files), and share/wine fonts. The earlier bundle only had the console minimum, so 9 Kings stopped at `wininet.dll.InternetOpenW` (wininet.dll was missing).
 - The patched files from the old bundle stay: bin/wine, bin/wineserver, ntdll.so (ktmp instead of /tmp) and the trimmed wine.inf.
