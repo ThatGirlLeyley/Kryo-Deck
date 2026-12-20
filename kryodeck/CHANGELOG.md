@@ -4,6 +4,11 @@ Newest first. This file also appears at the bottom of each beta release on GitHu
 
 ## To-do (future updates)
 - GPU drivers: Kryodeck does not ship a Turnip driver yet. One checked link (Kryo-Deck) was the game launcher itself, not a driver. Turnip driver packages to look at later for Adreno 6xx/7xx (includes Adreno 619 on the Moto G 5G 2024): The412Banner/Banners-Turnip (Standard build), Droid-Deck/Drivers-CI (DD-Turnip weekly builds, Android + Linux), and K11MCH1/DroidDeck-Turnip-Drivers (source fork). Check the license of any driver before bundling it, and test it on real phones only.
+- License check (2026-12-20): none of the three can be bundled now under the Kryodeck rule (no GPL code; only MIT/zlib/LGPL-2.1/Apache-2.0 runtime parts).
+  - Banners-Turnip: the repo license is GPL-3.0. Its build and patch scripts are GPL-3.0, and every driver, even the Standard A6xx/A7xx one, gets at least the GPL-3.0 `mr46551_vpc_typos.py` patch (the A8xx and AIO drivers get more). The release ZIP has only the .so and meta.json, with no license text. Not allowed.
+  - Droid-Deck/Drivers-CI: the repo has no license file, but its README and the driver ZIP `NOTICE` say the drivers are Mesa (MIT) with a GPL-3.0 patch set, "and so are these drivers". The ZIP includes GPL-3.0.txt. Not allowed.
+  - K11MCH1/DroidDeck-Turnip-Drivers: a Mesa fork. Its pipeline code, the imported Banner patches and the DroidDeck Linux patches are GPL-3.0. It makes Linux ARM64 zips only, no Android driver releases. Not allowed, and not for Android.
+  - Later options: build Turnip ourselves from upstream Mesa (MIT, with a few files under other Mesa licenses to check) with our own build script and no GPL patches; or ask the authors to relicense their patches; or change the rule. Tests on real phones only.
 
 ## Build 107
 - SNOW now carries the full Wine 11.23 file set from the Kron4ek build: all x86_64 Windows DLLs (wininet, winhttp, secur32, crypt32, bcrypt, d3d9/10/11/12, dxgi, dwrite, vulkan-1 and the rest), all x86_64 Unix libraries (no .a dev files), and share/wine fonts. The earlier bundle only had the console minimum, so 9 Kings stopped at `wininet.dll.InternetOpenW` (wininet.dll was missing).
