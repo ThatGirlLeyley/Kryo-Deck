@@ -28,7 +28,7 @@ import java.net.URL
  * is handed to the system installer instead, and the reason is kept in lastError.
  */
 object Updater {
-    private const val RELEASE = "https://api.github.com/repos/blankedblaze-a11y/Kryo-Deck/releases/tags/kryodeck-beta"
+    private const val RELEASE = "https://api.github.com/repos/ThatGirlLeyley/Kryo-Deck/releases/tags/kryodeck-beta"
 
     /** versionCode and APK of a newer release, plus its changelog entries for builds newer than ours. */
     data class Info(val versionCode: Int, val apkUrl: String, val notes: String = "")
