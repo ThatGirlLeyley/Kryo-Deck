@@ -169,7 +169,7 @@ object Updater {
         }
         downloaded = apk
 
-        try {
+        return try {
             val pi = ctx.packageManager.packageInstaller
             val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
             params.setSize(apk.length())
