@@ -12,10 +12,10 @@ on:
         description: 'Which build numbers to raise (both APKs are still built)'
         type: choice
         options:
-          - both
           - deckard
           - garden
-        default: both
+          - both
+        default: deckard
   push:
     branches: [main]
     paths:
@@ -41,11 +41,12 @@ jobs:
       - uses: actions/checkout@v4
 
       # Each channel (DECKARD, Garden) has its own build number in kryodeck/builds.json.
-      # A push raises both; a manual run can raise one channel only.
+      # A push raises DECKARD only. Garden is raised only by a manual run with
+      # channel 'garden' (or 'both'), when there is a real Garden change.
       - name: Raise the build numbers for this build
         working-directory: .
         env:
-          CHANNEL: ${{ github.event_name == 'workflow_dispatch' && inputs.channel || 'both' }}
+          CHANNEL: ${{ github.event_name == 'workflow_dispatch' && inputs.channel || 'deckard' }}
         run: |
           python3 - "$CHANNEL" <<'PY'
           import json, os, sys
@@ -75,7 +76,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add kryodeck/builds.json
           if git diff --cached --quiet; then exit 0; fi
-          git commit -m "Raise build numbers: DECKARD $DECKARD_BUILD, Garden $GARDEN_BUILD [skip ci]"
+          git commit -m "Build numbers: DECKARD $DECKARD_BUILD, Garden $GARDEN_BUILD [skip ci]"
           git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}"
           git push origin HEAD:main || (git pull --rebase -q origin main && git push origin HEAD:main)
 

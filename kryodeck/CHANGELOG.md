@@ -2,6 +2,10 @@
 
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
+## Garden number changes only for Garden work
+- Push builds now raise only the DECKARD number. Garden keeps its number until there is a real Garden change.
+- When a Garden change lands, run the workflow by hand and pick `garden` (or `both`). Both APKs are still built and released every run.
+
 ## SNOW test shows the X11 trace; deeper Wine log for wined3d
 - **Test SNOW** now starts the Frost X11 server before Wine and adds its trace to the test result (`--- X11 server trace ---`: server start, client connect, setup reply, requests). This shows if Wine's X11 driver connects, without starting a game. The server stops when the test ends.
 - Play now uses a deeper Wine log to find why `wined3d.dll` fails to initialize before 9 Kings starts: Wine warns and loads, `wined3d`, `dxgi`, `d3d`, `x11drv`, `vulkan`, `seh` and thread lines, plus Box64 failed symbol lookups (`BOX64_DLSYM_ERROR`) and crash backtrace settings. The Play log keeps the last 40000 characters for this test.
