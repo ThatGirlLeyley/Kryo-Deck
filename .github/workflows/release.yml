@@ -1,13 +1,18 @@
 name: Release
 
-# Fires on a VERSION BUMP, not on every push.
+# Runs ONLY by hand (workflow_dispatch from the Actions tab).
+#
+# This fork does not publish desktop releases; it builds Kryodeck. The upstream
+# workflow used to fire on every change to src-tauri/tauri.conf.json, so merging
+# upstream (for example 0.4.3) left a stray draft release vX.Y.Z behind. With
+# no push trigger, a version change can no longer start it.
 #
 # The first job reads `version` out of src-tauri/tauri.conf.json and stops
-# unless that version has no tag yet. So the release ritual is: bump the
-# version in package.json, src-tauri/Cargo.toml and src-tauri/tauri.conf.json
-# (the job refuses to go on when they differ), add the entry to kryo.to's
-# CHANGELOG.md (this app has none of its own), push. No tagging by hand, and
-# no accidental release from an unrelated commit.
+# unless that version has no tag yet. If a desktop release is ever wanted from
+# this fork: bump the version in package.json, src-tauri/Cargo.toml and
+# src-tauri/tauri.conf.json (the job refuses to go on when they differ), add the
+# entry to kryo.to's CHANGELOG.md (this app has none of its own), push, then
+# run Release from the Actions tab.
 #
 # The installers land on a GitHub release, which is where kryo.to/desktop's
 # download buttons get them (kryo.to's lib/desktop-release.ts): Windows
@@ -23,11 +28,6 @@ name: Release
 # `plugins.updater.pubkey` in tauri.conf.json. Without it there is no latest.json and no installed copy
 # ever sees a new version, so the build refuses to run.
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'src-tauri/tauri.conf.json'
-      - '.github/workflows/release.yml'
   workflow_dispatch:
 
 # One release at a time; a second bump waits rather than racing the first.
