@@ -124,7 +124,9 @@ jobs:
           # whose heading has this build's number (e.g. "## Build 110" or
           # "## 110 ..."). If there is none, use the newest section (the first
           # one in the file) only when its heading has no number at all. If the
-          # newest section has a different number, post no notes.
+          # newest section has a different number, post no notes. A heading
+          # like "X11 libraries" has digits inside a word, not a build number,
+          # so only a number on its own counts ("Build 110", "110 ...").
           text = open("kryodeck/CHANGELOG.md", encoding="utf-8").read()
           sections = re.findall(r"^## ([^\n]*)\n(.*?)(?=^## |\Z)", text, re.M | re.S)
           notes = ""
@@ -133,7 +135,7 @@ jobs:
                   notes = body.strip()
                   break
           else:
-              if sections and not re.search(r"\d", sections[0][0]):
+              if sections and not re.search(r"(?<![A-Za-z0-9])\d+(?![A-Za-z0-9])", sections[0][0]):
                   notes = sections[0][1].strip()
           if not notes:
               notes = "_No changelog entry for this build yet._"
