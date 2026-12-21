@@ -45,7 +45,7 @@ object Crash {
     fun record(where: String, e: Throwable) {
         val c = app ?: return
         val sb = StringBuilder()
-        sb.append("=== Kryodeck crash, build ${BuildConfig.VERSION_CODE} ===\n")
+        sb.append("=== Kryodeck crash, ${BuildConfig.DRIVER_CODENAME} build ${BuildConfig.BUILD_NUMBER} ===\n")
         sb.append("Time: ${Date()}\n")
         sb.append("Where: $where\n\n")
         var t: Throwable? = e

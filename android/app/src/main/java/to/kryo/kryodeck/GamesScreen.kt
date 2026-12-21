@@ -65,7 +65,7 @@ private data class DownloadItem(
 /** Full text for a failed download: build, time, exception chain and stack trace. */
 private fun errorDetails(e: Throwable): String {
     val sb = StringBuilder()
-    sb.append("Kryodeck build ${BuildConfig.VERSION_CODE}\n")
+    sb.append("Kryodeck ${BuildConfig.DRIVER_CODENAME} build ${BuildConfig.BUILD_NUMBER}\n")
     sb.append("Time: ${java.util.Date()}\n")
     var t: Throwable? = e
     var depth = 0

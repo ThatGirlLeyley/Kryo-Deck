@@ -340,7 +340,7 @@ fun MainScreen(
     var updateMsg by remember { mutableStateOf<String?>(null) }
     var updateError by remember { mutableStateOf<String?>(null) }
     var downloadedApk by remember { mutableStateOf<File?>(null) }
-    val buildNumber = remember { Updater.installedVersionCode(ctx) }
+    val buildNumber = remember { BuildConfig.BUILD_NUMBER }
     LaunchedEffect(Unit) { update = Updater.check(ctx) }
     LaunchedEffect(Unit) {
         while (true) {
@@ -354,7 +354,7 @@ fun MainScreen(
             updateMsg = "Checking..."
             val found = Updater.check(ctx)
             update = found
-            updateMsg = if (found != null && found.versionCode > buildNumber) "New build ${found.versionCode} is ready." else "Kryodeck is up to date."
+            updateMsg = if (found != null && found.buildNumber > buildNumber) "New build ${found.buildNumber} is ready." else "Kryodeck is up to date."
         }
     }
     val installUpdate: () -> Unit = {
@@ -362,7 +362,7 @@ fun MainScreen(
             scope.launch {
                 // Only this build's own codename: DECKARD updates over the standard
                 // build or DECKARD, Garden over the standard build or Garden.
-                updateMsg = "Downloading build ${found.versionCode} (${BuildConfig.DRIVER_CODENAME})..."
+                updateMsg = "Downloading build ${found.buildNumber} (${BuildConfig.DRIVER_CODENAME})..."
                 updateMsg = Updater.downloadAndInstall(ctx, found)
             }
         }
@@ -370,7 +370,7 @@ fun MainScreen(
     var showChangelog by remember { mutableStateOf(false) }
     // Show the changelog for the new build(s) first, then install.
     val askInstall: () -> Unit = {
-        val found = update?.takeIf { it.versionCode > buildNumber }
+        val found = update?.takeIf { it.buildNumber > buildNumber }
         if (found != null && found.notes.isNotBlank()) showChangelog = true else installUpdate()
     }
     val useController = inputMode == InputMode.CONTROLLER || controllerOn
@@ -412,7 +412,7 @@ fun MainScreen(
             HorizontalDivider()
         }
 
-        val newer = update?.takeIf { it.versionCode > buildNumber }
+        val newer = update?.takeIf { it.buildNumber > buildNumber }
         if (newer != null) {
             Card(
                 Modifier.fillMaxWidth().padding(12.dp),
@@ -424,7 +424,7 @@ fun MainScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text("New build ${newer.versionCode}", fontWeight = FontWeight.Bold)
+                        Text("New build ${newer.buildNumber}", fontWeight = FontWeight.Bold)
                         Text(
                             updateError ?: updateMsg ?: "Ready to update (${BuildConfig.DRIVER_CODENAME})",
                             color = if (updateError != null) Color(0xFFFF6B6B) else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -468,11 +468,11 @@ fun MainScreen(
         }
         }
 
-        val changelogFor = update?.takeIf { showChangelog && it.versionCode > buildNumber && it.notes.isNotBlank() }
+        val changelogFor = update?.takeIf { showChangelog && it.buildNumber > buildNumber && it.notes.isNotBlank() }
         if (changelogFor != null) {
             AlertDialog(
                 onDismissRequest = { showChangelog = false },
-                title = { Text("What's new in build ${changelogFor.versionCode}") },
+                title = { Text("What's new in build ${changelogFor.buildNumber}") },
                 text = {
                     BlockTabKeysWhileOpen()
                     SelectionContainer {
@@ -746,8 +746,8 @@ fun SettingsScreen(
             Text(updateError, color = Color(0xFFFF6B6B))
         }
         Spacer(Modifier.height(6.dp))
-        if (update != null && update.versionCode > buildNumber) {
-            Button(onClick = onInstall) { Text("Update to build ${update.versionCode} (${BuildConfig.DRIVER_CODENAME})") }
+        if (update != null && update.buildNumber > buildNumber) {
+            Button(onClick = onInstall) { Text("Update to build ${update.buildNumber} (${BuildConfig.DRIVER_CODENAME})") }
         }
         Spacer(Modifier.height(6.dp))
         OutlinedButton(onClick = onCheck) { Text("Check for updates") }

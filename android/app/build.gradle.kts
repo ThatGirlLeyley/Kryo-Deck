@@ -54,17 +54,22 @@ android {
     // Garden  = on-device driver for other handhelds that are not phone-based.
     flavorDimensions += "driver"
     productFlavors {
+        // Each channel has its own build number, kept in kryodeck/builds.json and
+        // passed by CI. versionCode stays the workflow run number, so Android
+        // always accepts an update (and one channel over the other).
         create("deckard") {
             dimension = "driver"
             buildConfigField("String", "DRIVER_CODENAME", "\"DECKARD\"")
             buildConfigField("String", "DRIVER_LABEL", "\"Phone GPU driver (Mali, on-device)\"")
             buildConfigField("String", "DRIVER_ID", "\"deckard\"")
+            buildConfigField("int", "BUILD_NUMBER", (System.getenv("KRYODECK_DECKARD_BUILD")?.toIntOrNull() ?: 0).toString())
         }
         create("garden") {
             dimension = "driver"
             buildConfigField("String", "DRIVER_CODENAME", "\"Garden\"")
             buildConfigField("String", "DRIVER_LABEL", "\"Handheld driver (other handhelds)\"")
             buildConfigField("String", "DRIVER_ID", "\"garden\"")
+            buildConfigField("int", "BUILD_NUMBER", (System.getenv("KRYODECK_GARDEN_BUILD")?.toIntOrNull() ?: 0).toString())
         }
     }
 

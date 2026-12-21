@@ -7,11 +7,25 @@ name: Kryodeck Android APK
 
 on:
   workflow_dispatch:
+    inputs:
+      channel:
+        description: 'Which build numbers to raise (both APKs are still built)'
+        type: choice
+        options:
+          - both
+          - deckard
+          - garden
+        default: both
   push:
     branches: [main]
     paths:
       - 'android/**'
       - '.github/workflows/kryodeck-android.yml'
+
+# One build at a time, so two runs cannot raise kryodeck/builds.json twice.
+concurrency:
+  group: kryodeck-build
+  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -25,6 +39,45 @@ jobs:
         working-directory: android
     steps:
       - uses: actions/checkout@v4
+
+      # Each channel (DECKARD, Garden) has its own build number in kryodeck/builds.json.
+      # A push raises both; a manual run can raise one channel only.
+      - name: Raise the build numbers for this build
+        working-directory: .
+        env:
+          CHANNEL: ${{ github.event_name == 'workflow_dispatch' && inputs.channel || 'both' }}
+        run: |
+          python3 - "$CHANNEL" <<'PY'
+          import json, os, sys
+          which = sys.argv[1]
+          path = "kryodeck/builds.json"
+          with open(path, encoding="utf-8") as f:
+              data = json.load(f)
+          for ch in ("deckard", "garden"):
+              if which in ("both", ch):
+                  data[ch] = int(data.get(ch, 0)) + 1
+          with open(path, "w", encoding="utf-8") as f:
+              f.write(json.dumps(data, indent=2) + "\n")
+          out = {"DECKARD_BUILD": str(data["deckard"]), "GARDEN_BUILD": str(data["garden"])}
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as f:
+              for k, v in out.items():
+                  f.write("%s=%s\n" % (k, v))
+          print("DECKARD build %s, Garden build %s" % (out["DECKARD_BUILD"], out["GARDEN_BUILD"]))
+          PY
+          cat kryodeck/builds.json
+
+      - name: Save the new build numbers to main
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add kryodeck/builds.json
+          if git diff --cached --quiet; then exit 0; fi
+          git commit -m "Raise build numbers: DECKARD $DECKARD_BUILD, Garden $GARDEN_BUILD [skip ci]"
+          git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}"
+          git push origin HEAD:main || (git pull --rebase -q origin main && git push origin HEAD:main)
 
       - uses: actions/setup-java@v4
         with:
@@ -53,6 +106,8 @@ jobs:
       - name: Build signed release APKs (DECKARD phone/Mali driver, Garden handheld driver)
         env:
           KRYODECK_VERSION_CODE: ${{ github.run_number }}
+          KRYODECK_DECKARD_BUILD: ${{ env.DECKARD_BUILD }}
+          KRYODECK_GARDEN_BUILD: ${{ env.GARDEN_BUILD }}
           KRYODECK_STORE_PASSWORD: ${{ secrets.KRYODECK_KEYSTORE_PASSWORD }}
         run: gradle assembleDeckardRelease assembleGardenRelease --no-daemon
 
@@ -76,9 +131,11 @@ jobs:
           gh release delete kryodeck-beta --yes --cleanup-tag 2>/dev/null || true
           {
             echo "versionCode=${{ github.run_number }}"
+            echo "deckard=${DECKARD_BUILD}"
+            echo "garden=${GARDEN_BUILD}"
             echo
-            echo "Kryodeck 0.1 beta build ${{ github.run_number }}, built from main."
-            echo "Phone build codenames, one per driver set:"
+            echo "Kryodeck 0.1 beta: DECKARD build ${DECKARD_BUILD} (phones), Garden build ${GARDEN_BUILD} (handhelds), built from main."
+            echo "Each channel has its own build number, kept in kryodeck/builds.json."
             echo "- kryodeck.apk = DECKARD (Phone GPU driver: Mali, on-device)"
             echo "- kryodeck-Garden.apk = Garden (Handheld driver for other handhelds)"
             echo "Installed copies offer the update for their own codename in Settings or with the Update button."
@@ -87,7 +144,7 @@ jobs:
           } > android/out/release-notes.md
           gh release create kryodeck-beta android/out/kryodeck.apk android/out/kryodeck-Garden.apk \
             --prerelease \
-            --title "Kryodeck beta (build ${{ github.run_number }})" \
+            --title "Kryodeck beta (DECKARD ${DECKARD_BUILD}, Garden ${GARDEN_BUILD})" \
             --notes-file android/out/release-notes.md
 
       # Posts this build (with its changelog section) to the Kryodeck release
@@ -104,6 +161,8 @@ jobs:
           WEBHOOK: ${{ secrets.DISCORD_WEBHOOK_KRYODECK }}
           ROLE_ID: ${{ secrets.DISCORD_TESTER_ROLE_ID }}
           BUILD: ${{ github.run_number }}
+          DECKARD_BUILD: ${{ env.DECKARD_BUILD }}
+          GARDEN_BUILD: ${{ env.GARDEN_BUILD }}
           RELEASE_URL: ${{ github.server_url }}/${{ github.repository }}/releases/tag/kryodeck-beta
         run: |
           if [ -z "$WEBHOOK" ]; then
@@ -111,7 +170,7 @@ jobs:
             exit 0
           fi
           python3 - "$WEBHOOK" "$ROLE_ID" "$BUILD" "$RELEASE_URL" <<'PY'
-          import json, re, sys, urllib.error, urllib.request
+          import json, os, re, sys, urllib.error, urllib.request
 
           webhook, role, build, url = sys.argv[1:5]
           role = role.strip()
@@ -141,7 +200,8 @@ jobs:
           if not notes:
               notes = "_No changelog entry for this build yet._"
           head = (
-              f"**Kryodeck build {build} is out**\n"
+              f"**Kryodeck is out: DECKARD build {os.environ.get('DECKARD_BUILD', '?')}, "
+              f"Garden build {os.environ.get('GARDEN_BUILD', '?')}**\n"
               "Phones: kryodeck.apk (DECKARD) - Handhelds: kryodeck-Garden.apk (Garden)\n"
               f"Download: {url}\n\n"
           )

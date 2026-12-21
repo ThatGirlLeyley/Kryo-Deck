@@ -2,6 +2,12 @@
 
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
+## Separate build numbers for DECKARD and Garden
+- DECKARD and Garden now have their own build numbers, kept in `kryodeck/builds.json`. DECKARD continues from build 116 (next: 117). Garden starts its own count (next: 1).
+- A push build raises both numbers. A manual run of the workflow can pick `both`, `deckard` or `garden` to raise one channel only. Both APKs are still built and released every run.
+- The app shows its own channel build number, and the update check compares the number for its own channel in the release notes (`deckard=N` / `garden=N`). The APK's internal version code stays the workflow run number, so Android still accepts each update and one channel over the other.
+- The release title and Discord post now show both numbers.
+
 ## Crash capture in the Play log
 - Kryodeck now saves the next crash to `kryoto/crash.txt` (in the app's files) and shows it at the end of the Play log. The Play log **Copy** button copies the log and the crash together.
 - The saved text has the build, time, thread or place, the exception chain and the stack trace. Android still ends the app the normal way after a crash.

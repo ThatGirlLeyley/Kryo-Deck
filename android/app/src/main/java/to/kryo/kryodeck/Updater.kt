@@ -5,7 +5,6 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
-import android.content.pm.PackageManager
 import android.os.Build
 import android.widget.Toast
 import androidx.core.content.FileProvider
@@ -18,11 +17,13 @@ import java.net.URL
 
 /**
  * Updates come from the "kryodeck-beta" release on this fork's GitHub page.
- * The release body holds "versionCode=N". The release carries two APKs:
- * kryodeck.apk (DECKARD) and kryodeck-Garden.apk (Garden). A build only
- * offers its own codename: DECKARD updates from kryodeck.apk, Garden from
- * kryodeck-Garden.apk. Both can install over the standard build (same app
- * id, same signing key, data stays), but not over each other.
+ * The release body holds "versionCode=N" (the workflow run number, used by
+ * Android for the install) and the two channel build numbers "deckard=K"
+ * and "garden=K". The release carries two APKs: kryodeck.apk (DECKARD) and
+ * kryodeck-Garden.apk (Garden). A build only offers its own codename and
+ * compares its own channel build number: DECKARD updates from kryodeck.apk,
+ * Garden from kryodeck-Garden.apk. Both can install over the standard build
+ * (same app id, same signing key, data stays), and over each other.
  * Android always asks the user to confirm the install; an app without root
  * cannot install silently. If the prompt cannot be opened, the downloaded APK
  * is handed to the system installer instead, and the reason is kept in lastError.
@@ -30,8 +31,8 @@ import java.net.URL
 object Updater {
     private const val RELEASE = "https://api.github.com/repos/ThatGirlLeyley/Kryo-Deck/releases/tags/kryodeck-beta"
 
-    /** versionCode and APK of a newer release, plus its changelog entries for builds newer than ours. */
-    data class Info(val versionCode: Int, val apkUrl: String, val notes: String = "")
+    /** Build number of this channel and APK of a newer release, plus the newest changelog entry. */
+    data class Info(val buildNumber: Int, val apkUrl: String, val notes: String = "")
 
     /** Last update error, shown in Settings. Cleared when a new update starts. */
     @Volatile
@@ -40,17 +41,6 @@ object Updater {
     /** The APK downloaded by the last update attempt, if any. */
     @Volatile
     var downloaded: File? = null
-
-    fun installedVersionCode(ctx: Context): Int {
-        val pm = ctx.packageManager
-        val info = if (Build.VERSION.SDK_INT >= 33) {
-            pm.getPackageInfo(ctx.packageName, PackageManager.PackageInfoFlags.of(0))
-        } else {
-            @Suppress("DEPRECATION")
-            pm.getPackageInfo(ctx.packageName, 0)
-        }
-        return if (Build.VERSION.SDK_INT >= 28) info.longVersionCode.toInt() else @Suppress("DEPRECATION") info.versionCode
-    }
 
     suspend fun check(ctx: Context): Info? = withContext(Dispatchers.IO) {
         try {
@@ -63,42 +53,44 @@ object Updater {
             if (conn.responseCode != 200) return@withContext null
             val json = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
             val body = json.optString("body")
-            val vc = Regex("versionCode=(\\d+)").find(body)
+            // Each channel has its own build number in the release body.
+            val channel = if (BuildConfig.DRIVER_ID == "deckard") "deckard" else "garden"
+            val newest = Regex("(?<![A-Za-z0-9])$channel=(\\d+)").find(body)
                 ?.groupValues?.get(1)?.toIntOrNull() ?: return@withContext null
-            val installed = installedVersionCode(ctx)
-            if (vc <= installed) return@withContext null
+            val installed = BuildConfig.BUILD_NUMBER
+            if (newest <= installed) return@withContext null
 
             val assets = json.optJSONArray("assets") ?: return@withContext null
-            val wanted = if (BuildConfig.DRIVER_ID == "deckard") "kryodeck.apk" else "kryodeck-Garden.apk"
+            val wanted = if (channel == "deckard") "kryodeck.apk" else "kryodeck-Garden.apk"
             var url: String? = null
             for (i in 0 until assets.length()) {
                 val a = assets.getJSONObject(i)
                 if (a.optString("name") == wanted) url = a.optString("browser_download_url")
             }
-            url?.let { Info(vc, it, notesSince(body, installed)) }
+            url?.let { Info(newest, it, notesSince(body, installed)) }
         } catch (e: Exception) {
             null
         }
     }
 
-    /** Changelog sections from the release body for builds newer than [installed], newest kept in order. */
+    /** Newest changelog entry from the release body, if it is newer than [installed]. */
     private fun notesSince(body: String, installed: Int): String {
         val start = body.indexOf("# Kryodeck Android changelog")
         if (start < 0) return ""
+        val lines = body.substring(start).lines().drop(1)
+        val at = lines.indexOfFirst { it.startsWith("## ") }
+        if (at < 0) return ""
+        val heading = lines[at].trim()
+        val build = Regex("^## Build (\\d+)").find(heading)
+        if (build != null) {
+            if ((build.groupValues[1].toIntOrNull() ?: 0) <= installed) return ""
+        } else if (Regex("(?<![A-Za-z0-9])\\d+(?![A-Za-z0-9])").containsMatchIn(heading.removePrefix("## "))) {
+            return ""
+        }
         val out = ArrayList<String>()
-        var include = false
-        for (line in body.substring(start).lines().drop(1)) {
-            val build = Regex("^## Build (\\d+)").find(line.trim())
-            if (build != null) {
-                include = (build.groupValues[1].toIntOrNull() ?: 0) > installed
-                if (include) out.add(line.trim())
-                continue
-            }
-            if (line.startsWith("## ") || line.startsWith("# ")) {
-                include = false
-                continue
-            }
-            if (include) out.add(line)
+        for (line in lines.drop(at + 1)) {
+            if (line.startsWith("## ") || line.startsWith("# ")) break
+            out.add(line)
         }
         return out.joinToString("\n").trim()
     }
