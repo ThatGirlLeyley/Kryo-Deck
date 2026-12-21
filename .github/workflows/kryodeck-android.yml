@@ -88,3 +88,64 @@ jobs:
             --prerelease \
             --title "Kryodeck beta (build ${{ github.run_number }})" \
             --notes-file android/out/release-notes.md
+
+      # Posts this build (with its changelog section) to the Kryodeck release
+      # channel in Discord and pings the Release pings role. Add these GitHub
+      # Actions secrets (Settings > Secrets and variables > Actions):
+      #   DISCORD_WEBHOOK_KRYODECK          - webhook URL of the Kryodeck release channel (required to post)
+      #   DISCORD_RELEASE_PINGS_ROLE_ID     - numeric ID of the Release pings role (optional; no ping without it)
+      # If the webhook secret is missing, the step prints a notice and the build
+      # still passes. If Discord refuses the post, the step warns and the build
+      # still passes (the release is already published).
+      - name: Post the build to Discord (Kryodeck release channel)
+        working-directory: .
+        env:
+          WEBHOOK: ${{ secrets.DISCORD_WEBHOOK_KRYODECK }}
+          ROLE_ID: ${{ secrets.DISCORD_RELEASE_PINGS_ROLE_ID }}
+          BUILD: ${{ github.run_number }}
+          RELEASE_URL: ${{ github.server_url }}/${{ github.repository }}/releases/tag/kryodeck-beta
+        run: |
+          if [ -z "$WEBHOOK" ]; then
+            echo "::notice::DISCORD_WEBHOOK_KRYODECK is not set; skipping the Discord post."
+            exit 0
+          fi
+          python3 - "$WEBHOOK" "$ROLE_ID" "$BUILD" "$RELEASE_URL" <<'PY'
+          import json, re, sys, urllib.error, urllib.request
+
+          webhook, role, build, url = sys.argv[1:5]
+          role = role.strip()
+          if role and not role.isdigit():
+              print("::warning::DISCORD_RELEASE_PINGS_ROLE_ID is not a numeric role ID; posting without a ping.")
+              role = ""
+          text = open("kryodeck/CHANGELOG.md", encoding="utf-8").read()
+          m = re.search(r"^## Build \d+\s*\n(.*?)(?=^## |\Z)", text, re.M | re.S)
+          notes = m.group(1).strip() if m else ""
+          head = (
+              f"**Kryodeck build {build} is out**\n"
+              "Phones: kryodeck.apk (DECKARD) - Handhelds: kryodeck-Garden.apk (Garden)\n"
+              f"Download: {url}\n\n"
+          )
+          ping = f"<@&{role}>\n" if role else ""
+          room = 2000 - len(ping) - len(head)
+          if len(notes) > room:
+              tail = "\n\n...more in the release notes"
+              notes = notes[: room - len(tail)].rstrip() + tail
+          body = {
+              "content": ping + head + notes,
+              "allowed_mentions": {"parse": [], "roles": [role] if role else []},
+          }
+          req = urllib.request.Request(
+              webhook,
+              data=json.dumps(body).encode("utf-8"),
+              headers={"Content-Type": "application/json"},
+              method="POST",
+          )
+          try:
+              with urllib.request.urlopen(req, timeout=20) as r:
+                  print("Discord post status:", r.status)
+          except urllib.error.HTTPError as e:
+              print("::warning::Discord refused the post (HTTP %d). Check DISCORD_WEBHOOK_KRYODECK." % e.code)
+              print(e.read().decode("utf-8", "replace")[:300])
+          except Exception as e:
+              print("::warning::Could not reach Discord: %s" % e)
+          PY
