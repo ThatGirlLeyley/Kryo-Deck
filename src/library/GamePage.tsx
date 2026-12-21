@@ -1,15 +1,17 @@
-import { useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useRef, useState } from 'react'
+import { useDesign } from '@/lib/design'
 import { gameContext } from './context'
-import { ChevronDown, Download, FolderOpen, Glasses, Globe, History, NotebookPen, Play, Settings2, Square, X } from '@/ui/pixel-icons'
-import { AsciiBar, Button, Caption, Card, CommandLine, Fact, IconButton, iconButtonCls, Floating, Label, MenuButton, MenuList, Stat, useDismiss, type MenuEntry } from '@/ui'
-import { fetchCatalogGame, hasChoice, knowsBuild, latestFor, library, NEW_UPLOAD, normalEntry, playTarget, startFileTypes, vrKind, waysToPlay, withExecutable, type CatalogGame, type LibraryGame, type UpdateBackup } from '@/lib/library'
+import { ChevronDown, CircleHelp, Download, FolderOpen, Glasses, Globe, History, NotebookPen, Play, Settings2, Square, X } from '@/ui/pixel-icons'
+import { PROBLEM_LABEL, problemPath } from '@/lib/game-help'
+import { AsciiBar, Button, Caption, Card, CommandLine, Fact, IconButton, iconButtonCls, Floating, Label, MENU_PANEL, MenuButton, MenuList, Stat, useDismiss, type MenuEntry } from '@/ui'
+import { fetchCatalogGame, hasChoice, isWindowsHost, knowsBuild, latestFor, library, NEW_UPLOAD, normalEntry, playTarget, startFileTypes, vrKind, waysToPlay, withExecutable, type CatalogGame, type LibraryGame, type UpdateBackup } from '@/lib/library'
 import { VrTag } from '@/library/VrTag'
-import { isActive, phaseOf, progressOf, type Download as DownloadItem } from '@/lib/downloads'
+import { isActive, isWorking, phaseOf, progressOf, type Download as DownloadItem } from '@/lib/downloads'
 import { pickPath } from '@/lib/pick'
 import { useOnline } from '@/lib/online'
 import { useSettled } from '@/hooks/useSettled'
 import { useLivePlaytime } from '@/hooks/useLivePlaytime'
-import { GameBanner } from '@/library/Art'
+import { byline, GameBanner } from '@/library/Art'
 import { formatLastPlayed, formatPlaytime } from '@/lib/format'
 import { errorText, isTauri } from '@/lib/bridge'
 import { cn } from '@/lib/utils'
@@ -17,9 +19,11 @@ import { AddonsCard } from '@/library/AddonsCard'
 import { AntivirusCard } from '@/library/AntivirusCard'
 import { AchievementsCard } from '@/library/AchievementsCard'
 import { CloudSavesCard } from '@/library/CloudSavesCard'
+import { ScreenshotsCard, useShotKey } from '@/library/Screenshots'
 import { CommunityOfferCard } from '@/library/CommunityOfferCard'
 import { CompatibilityFacts } from '@/library/Compatibility'
 import { LibraryWriteups } from '@/library/Writeups'
+import { PlayersHere } from '@/library/PlayersHere'
 import { STATUSES, STATUS_LABEL, type SavedStatus } from '@/hooks/useSaved'
 import { automaticArtwork } from '@/lib/game-artwork'
 import { BranchTag, branchLabel } from '@/library/BranchTag'
@@ -39,16 +43,16 @@ export function ListStatusMenu({ status, onSet }: { status: SavedStatus | null |
       className="kryo-square grid gap-1 text-left"
       trigger={
         <>
-          <Caption>Track</Caption>
+          <Caption>Library on kryo.to</Caption>
           <span className="flex items-center gap-1 text-sm text-foreground">
-            {status ? STATUS_LABEL[status] : 'Not tracked'}
+            {status ? STATUS_LABEL[status] : 'Add to library'}
             <ChevronDown className="size-3 text-muted-foreground" />
           </span>
         </>
       }
       items={[
         ...STATUSES.map((st) => ({ label: STATUS_LABEL[st], checked: status === st, hint: status === st ? 'now' : undefined, onSelect: () => onSet(st) })),
-        ...(status ? [{ separator: true } as const, { label: 'Take off my list', onSelect: () => onSet(null) }] : []),
+        ...(status ? [{ separator: true } as const, { label: 'Remove from library', onSelect: () => onSet(null) }] : []),
       ]}
     />
   )
@@ -62,9 +66,10 @@ export function ListStatusMenu({ status, onSet }: { status: SavedStatus | null |
  *
  * Checks kryo.to for a newer build on open, and says so the way Steam does.
  */
-export function GamePage({
+export const GamePage = memo(function GamePage({
   game,
   running,
+  handingOff = false,
   error,
   onDismissError,
   onRepair,
@@ -83,12 +88,15 @@ export function GamePage({
   onSetStatus,
   onGameChanged,
   onContext,
+  onChat,
   copy = null,
 }: {
   game: LibraryGame
   /** A second copy of the same game is in the Library: this one's folder (BranchTag's `copyLabel`). */
   copy?: string | null
   running: boolean
+  /** Handed to the launcher that keeps it, which has not had long to start it yet (useLibrary). */
+  handingOff?: boolean
   error: string | null
   onDismissError: () => void
   onRepair: () => void
@@ -113,6 +121,8 @@ export function GamePage({
   onSetStatus?: (status: SavedStatus | null) => void
   onGameChanged?: (g: LibraryGame) => void
   onContext?: (x: number, y: number) => void
+  /** Opens a chat with this account on the Friends page (Playing now, Played, Find players). */
+  onChat?: (username: string) => void
 }) {
   const [latest, setLatest] = useState<string | null>(null)
   const [exeBusy, setExeBusy] = useState(false)
@@ -220,9 +230,11 @@ export function GamePage({
   }, [game.id, game.slug, online])
 
   const playtime = useLivePlaytime(game, running)
+  const shotKey = useShotKey()
   // Under the bar the page is banners and cards that each ask for their own
   // data: shown together, so none of them lands on top of the others.
   const settled = useSettled(game.id, !asked)
+  const shelf = useDesign() === 'shelf'
 
   const target = playTarget(game)
   const previewEntry = target === 'ask' ? normalEntry(game) : target
@@ -243,10 +255,14 @@ export function GamePage({
   const [starting, setStarting] = useState(false)
   useEffect(() => {
     if (!starting) return
-    if (running) return setStarting(false)
+    if (running || error) return setStarting(false)
     const t = window.setTimeout(() => setStarting(false), 8000)
     return () => window.clearTimeout(t)
-  }, [starting, running])
+  }, [starting, running, error])
+  // A game Steam (or another launcher) keeps is started by that launcher, which
+  // can take a minute or two to bring it up (Preview report #17): the library
+  // says it is starting through it meanwhile (useLibrary `handingOff`).
+  const keptBy = game.launcher ? launcherName(game.launcher) : null
   const offerVr = vr === 'vr_supported' && !ways.some((w) => w.vr) && !!onPlayVr
   const choice = hasChoice(game) || offerVr
   // A build kept under Properties > Builds is not offered updates.
@@ -264,136 +280,19 @@ export function GamePage({
   // Left over from a repair: the player may simply want the files as they are.
   const repairStuck = !!error && /a repair was interrupted/i.test(error)
 
-  return (
-    <section aria-label={game.title} className="min-h-0 grow overflow-auto" {...gameContext(onContext)}>
-      <GameBanner
-        title={game.title}
-        adult={game.nsfw}
-        caption={
-          branchLabel(game.steamBranch, game.title) || copy || vr || game.launcher ? (
-            <span className="flex gap-1.5 justify-self-start">
-              <BranchTag branch={game.steamBranch} launcher={game.launcher} title={game.title} copy={copy} className="px-2 py-1 text-[10px]" />
-              <VrTag vr={vr} />
-            </span>
-          ) : undefined
-        }
-        // Art saved before kryo.to resolved it (no header on record) waits for
-        // the answer, so the banner does not show a guess and then swap.
-        pending={!game.customHero && !asked && game.header === undefined}
-        banners={[game.customHero, catalog?.hero ?? game.hero, ...(catalog?.screenshots.slice(0, 1) ?? []), catalog?.header ?? game.header, game.customCover, game.cover]}
-        logo={game.customHero ? null : catalog ? catalog.logo : game.logo}
-      />
-
-      <div className="kryo-radius relative z-10 mx-6 -mt-2 flex flex-wrap items-center gap-6 border border-border bg-card/90 p-4 backdrop-blur">
-        {running ? (
-          <div className="flex items-center gap-3">
-            <Button variant="outline" size="lg" onClick={onStop} className="border-foreground text-foreground">
-              <Square className="size-3.5 fill-current" />
-              Stop
-            </Button>
-            <span className="flex items-center gap-2 text-[10px] font-bold uppercase tracking-[0.25em] text-success">
-              <span className="kryo-blink size-2 rounded-full bg-success" />
-              Running
-            </span>
-          </div>
-        ) : (
-          <div ref={modesRef} className="relative flex">
-            <Button
-              variant="primary"
-              size="lg"
-              busy={starting}
-              onClick={() => {
-                setStarting(true)
-                onPlay()
-              }}
-              className={cn(choice && 'pr-6')}
-              style={choice ? { borderTopRightRadius: 0, borderBottomRightRadius: 0 } : undefined}
-            >
-              {vr === 'vr_only' ? <Glasses className="size-4" /> : <Play className="size-4 fill-current" />}
-              {vr === 'vr_only' ? 'Play in VR' : 'Play'}
-            </Button>
-            {choice ? (
-              <>
-                <button
-                  type="button"
-                  aria-label="Ways to play"
-                  aria-expanded={modesOpen}
-                  onClick={() => setModesOpen((o) => !o)}
-                  className="kryo-square grid w-11 place-items-center border-l border-primary-foreground/20 bg-primary text-primary-foreground transition-opacity hover:opacity-90"
-                  style={{ borderTopRightRadius: 'var(--kryo-radius-pill)', borderBottomRightRadius: 'var(--kryo-radius-pill)' }}
-                >
-                  <ChevronDown className="size-4" />
-                </button>
-                {modesOpen ? (
-                  <Floating role="menu" anchor={() => modesRef.current?.getBoundingClientRect()} gap={8} className="kryo-pop kryo-radius min-w-72 overflow-y-auto overflow-x-hidden border border-border bg-popover py-1 shadow-2xl shadow-black/60">
-                    <MenuList
-                      onDone={() => setModesOpen(false)}
-                      items={[
-                        { heading: 'Play as' },
-                        ...ways.map((w) => ({
-                          label: w.label,
-                          icon: w.vr ? <Glasses /> : <Play />,
-                          hint: target === w.entry ? 'default' : w.args || undefined,
-                          onSelect: () => onPlayEntry(w.entry),
-                        })),
-                        ...(offerVr ? [{ label: 'Play in VR', icon: <Glasses />, hint: 'starts SteamVR first', onSelect: () => onPlayVr?.() }] : []),
-                      ]}
-                    />
-                  </Floating>
-                ) : null}
-              </>
-            ) : null}
-          </div>
-        )}
-
-        <dl className="flex gap-8">
-          <Stat label="Last played" value={running ? 'Now' : formatLastPlayed(game.lastPlayed)} />
-          <Stat label="Play time" value={formatPlaytime(playtime)} />
-          {choice ? (
-            <Stat
-              label="Starts as"
-              value={
-                target === 'ask'
-                  ? 'Asks each time'
-                  : ways.find((w) => w.entry === target)?.label ?? 'Play'
-              }
-            />
-          ) : null}
-        </dl>
-
-        <DiscordChip id={game.id} stat />
-
-        {onSetStatus && game.slug ? <ListStatusMenu status={savedStatus} onSet={onSetStatus} /> : null}
-
-        <div className="ml-auto flex gap-2">
-          {/* What you thought of it, on its kryo.to page: the Store opens with the editor. */}
-          {onWeb && game.slug ? (
-            <IconButton label="Write it up" onClick={() => onWeb(`/game/${encodeURIComponent(game.slug!)}#write-up`)}>
-              <NotebookPen className="size-4" />
-            </IconButton>
-          ) : null}
-          {onStorePage ? (
-            <IconButton label="Store page" onClick={onStorePage}>
-              <Globe className="size-4" />
-            </IconButton>
-          ) : null}
-          <IconButton label="Open folder" onClick={() => void library.openFolder(game.installDir)}>
-            <FolderOpen className="size-4" />
-          </IconButton>
-          <MenuButton label="Manage" align="right" className={iconButtonCls} trigger={<Settings2 className="size-4" />} items={gearItems} />
-        </div>
-      </div>
-
-      <div className={cn('transition-opacity duration-150', !settled && 'opacity-0')}>
+  // The download, update and problem notices: under the art in Classic, inside the floating card on Shelf (reference Shelf-Game: the Get panel).
+  const notices = (
+    <>
       {going ? (
         <Banner>
-          <Download className="size-4 shrink-0" />
+          {/* In Shelf's card the caption says what it is; the 32-cell bar needs the width. */}
+          {shelf ? null : <Download className="size-4 shrink-0" />}
           <button type="button" onClick={onDownloads} className="kryo-square grid grow gap-1.5 text-left" title="Open Downloads">
             <Caption>
               {going.status === 'paused' ? 'Paused' : phaseOf(going)}
               {going.meta.version ? ` build ${going.meta.version}` : ''}
             </Caption>
-            <AsciiBar fraction={progressOf(going)} cells={24} />
+            <AsciiBar fraction={progressOf(going)} cells={shelf ? 32 : 24} />
           </button>
         </Banner>
       ) : updateAvailable ? (
@@ -464,6 +363,11 @@ export function GamePage({
               )}
             </>
           )}
+          {game.slug && onWeb && !folderGone ? (
+            <Button size="sm" variant="ghost" onClick={() => onWeb(problemPath(game.slug!))}>
+              Get help
+            </Button>
+          ) : null}
           {error ? (
             <IconButton label="Dismiss" onClick={onDismissError} className="size-7">
               <X className="size-3.5" />
@@ -471,10 +375,153 @@ export function GamePage({
           ) : null}
         </Banner>
       ) : null}
+    </>
+  )
+
+  return (
+    <section aria-label={game.title} className="min-h-0 grow overflow-auto" {...gameContext(onContext)}>
+      <GameBanner
+        title={game.title}
+        adult={game.nsfw}
+        caption={
+          branchLabel(game.steamBranch, game.title) || copy || vr || game.launcher ? (
+            <span className="flex gap-1.5 justify-self-start">
+              <BranchTag branch={game.steamBranch} launcher={game.launcher} title={game.title} copy={copy} className="px-2 py-1 text-[10px]" />
+              <VrTag vr={vr} />
+            </span>
+          ) : undefined
+        }
+        // Art saved before kryo.to resolved it (no header on record) waits for
+        // the answer, so the banner does not show a guess and then swap.
+        pending={!game.customHero && !asked && game.header === undefined}
+        // An update or repair download on its way: the banner thaws with it, as the Catalog page's does.
+        subtitle={byline(game.developer ?? catalog?.developer, catalog?.year)}
+        chips={catalog?.genres}
+        thaw={going ? progressOf(going) : undefined}
+        thawing={going ? isWorking(going) : false}
+        banners={[game.customHero, catalog?.hero ?? game.hero, ...(catalog?.screenshots.slice(0, 1) ?? []), catalog?.header ?? game.header, game.customCover, game.cover]}
+        logo={game.customHero ? null : catalog ? catalog.logo : game.logo}
+      />
+
+      <div className="k-action kryo-radius relative z-10 mx-6 -mt-2 flex flex-wrap items-center gap-6 border border-border bg-card/90 p-4 backdrop-blur">
+        {running ? (
+          <div className="flex items-center gap-3">
+            <Button variant="outline" size="lg" onClick={onStop} className="border-foreground text-foreground">
+              <Square className="size-3.5 fill-current" />
+              Stop
+            </Button>
+            <span className="grid gap-1">
+              <span className="flex items-center gap-2 text-[10px] font-bold uppercase tracking-[0.25em] text-success">
+                <span className="kryo-blink size-2 rounded-full bg-success" />
+                Running
+              </span>
+              {/* The screenshot key, where the game is running (library/Screenshots.tsx). */}
+              {isWindowsHost() && !game.launcher ? <span className="text-[10px] text-muted-foreground">{`${shotKey} takes a screenshot`}</span> : null}
+            </span>
+          </div>
+        ) : (
+          <div ref={modesRef} className="relative flex">
+            <Button
+              variant="primary"
+              size="lg"
+              busy={starting || handingOff}
+              onClick={() => {
+                if (!game.launcher && target !== 'ask') setStarting(true)
+                onPlay()
+              }}
+              className={cn(choice && 'pr-6')}
+              style={choice ? { borderTopRightRadius: 0, borderBottomRightRadius: 0 } : undefined}
+            >
+              {vr === 'vr_only' ? <Glasses className="size-4" /> : <Play className="size-4 fill-current" />}
+              {vr === 'vr_only' ? 'Play in VR' : 'Play'}
+            </Button>
+            {choice ? (
+              <>
+                <button
+                  type="button"
+                  aria-label="Ways to play"
+                  aria-expanded={modesOpen}
+                  onClick={() => setModesOpen((o) => !o)}
+                  className="kryo-square grid w-11 place-items-center border-l border-primary-foreground/20 bg-primary text-primary-foreground transition-opacity hover:opacity-90"
+                  style={{ borderTopRightRadius: 'var(--kryo-radius-pill)', borderBottomRightRadius: 'var(--kryo-radius-pill)' }}
+                >
+                  <ChevronDown className="size-4" />
+                </button>
+                {modesOpen ? (
+                  <Floating role="menu" anchor={() => modesRef.current?.getBoundingClientRect()} gap={8} className={cn(MENU_PANEL, 'min-w-72')}>
+                    <MenuList
+                      onDone={() => setModesOpen(false)}
+                      items={[
+                        { heading: 'Play as' },
+                        ...ways.map((w) => ({
+                          label: w.label,
+                          icon: w.vr ? <Glasses /> : <Play />,
+                          hint: target === w.entry ? 'default' : w.args || undefined,
+                          onSelect: () => onPlayEntry(w.entry),
+                        })),
+                        ...(offerVr ? [{ label: 'Play in VR', icon: <Glasses />, hint: 'starts SteamVR first', onSelect: () => onPlayVr?.() }] : []),
+                      ]}
+                    />
+                  </Floating>
+                ) : null}
+              </>
+            ) : null}
+            {handingOff && keptBy ? (
+              <span role="status" className="ml-3 self-center text-[11px] leading-snug text-muted-foreground">
+                Starting through {keptBy}.
+                <br />
+                It can take a minute.
+              </span>
+            ) : null}
+          </div>
+        )}
+
+        <dl className="flex gap-8">
+          <Stat label="Last played" value={running ? 'Now' : formatLastPlayed(game.lastPlayed)} />
+          <Stat label="Play time" value={formatPlaytime(playtime)} />
+          {shelf && catalog?.size ? <Stat label="Size" value={catalog.size} /> : null}
+          {choice ? (
+            <Stat
+              label="Starts as"
+              value={
+                target === 'ask'
+                  ? 'Asks each time'
+                  : ways.find((w) => w.entry === target)?.label ?? 'Play'
+              }
+            />
+          ) : null}
+        </dl>
+
+        <DiscordChip id={game.id} stat />
+
+        {onSetStatus && game.slug ? <ListStatusMenu status={savedStatus} onSet={onSetStatus} /> : null}
+
+        <div className="ml-auto flex gap-2">
+          {/* What you thought of it, on its kryo.to page: the Store opens with the editor. */}
+          {onWeb && game.slug ? (
+            <IconButton label="Write it up" onClick={() => onWeb(`/game/${encodeURIComponent(game.slug!)}#write-up`)}>
+              <NotebookPen className="size-4" />
+            </IconButton>
+          ) : null}
+          {onStorePage ? (
+            <IconButton label="Store page" onClick={onStorePage}>
+              <Globe className="size-4" />
+            </IconButton>
+          ) : null}
+          <IconButton label="Open folder" onClick={() => void library.openFolder(game.installDir)}>
+            <FolderOpen className="size-4" />
+          </IconButton>
+          <MenuButton label="Manage" align="right" className={iconButtonCls} trigger={<Settings2 className="size-4" />} items={gearItems} />
+        </div>
+        {shelf ? <div className="k-action__notices grid basis-full gap-3 empty:hidden">{notices}</div> : null}
+      </div>
+
+      <div className={cn('transition-opacity duration-150', !settled && 'opacity-0')}>
+      {shelf ? null : notices}
 
       {!going && game.slug ? <UndoUpdate slug={game.slug} version={game.version ?? null} running={running} onDone={() => onGameChanged?.(game)} /> : null}
 
-      <div className="grid items-start gap-4 p-6 lg:grid-cols-[minmax(0,1fr)_320px] [&>*]:min-w-0">
+      <div className="k-game-cols grid items-start gap-4 p-6 lg:grid-cols-[minmax(0,1fr)_320px] [&>*]:min-w-0">
         <div className="grid gap-4">
           {game.short ? (
             <Card>
@@ -485,10 +532,12 @@ export function GamePage({
           ) : game.slug && onWeb ? (
             <LibraryWriteups slug={game.slug} onWeb={onWeb} own />
           ) : null}
+          {game.slug && onWeb ? <PlayersHere slug={game.slug} onWeb={onWeb} onChat={onChat} /> : null}
           <AntivirusCard game={game} running={running} error={error} onGetFiles={onGetUpdate} />
           <AddonsCard game={game} onGet={onGetUpdate} onChanged={(g) => onGameChanged?.(g)} />
           <AchievementsCard game={game} running={running} />
           <CloudSavesCard game={game} running={running} />
+          <ScreenshotsCard game={game} running={running} />
           {game.keepFiles ? null : <CommunityOfferCard game={game} running={running} />}
         </div>
         <Card className="grid gap-3">
@@ -539,6 +588,14 @@ export function GamePage({
           </dl>
           {exeError ? <p className="text-[11px] text-destructive">{exeError}</p> : null}
           {game.slug && onWeb ? <CompatibilityFacts slug={game.slug} onWeb={onWeb} /> : null}
+          {/* kryo.to's help for this game, with it filled in: a broken game is
+              reported from where it broke, not from the site (F4). */}
+          {game.slug && onWeb ? (
+            <Button size="sm" variant="ghost" className="w-fit" onClick={() => onWeb(problemPath(game.slug!))}>
+              <CircleHelp className="size-3" />
+              {PROBLEM_LABEL}
+            </Button>
+          ) : null}
           {/* What Play starts, for when a game will not: there when it is
               wanted, folded away when it is not. The Store page and the ways
               to play are in the bar above (the globe, and Play's own menu). */}
@@ -557,7 +614,7 @@ export function GamePage({
       </div>
     </section>
   )
-}
+})
 
 /**
  * After an update with a backup (Settings > Downloads > Game updates): the way
@@ -608,7 +665,7 @@ function Banner({ children, tone = 'info' }: { children: React.ReactNode; tone?:
     <div
       role={tone === 'bad' ? 'alert' : undefined}
       className={cn(
-        'kryo-radius mx-6 mt-4 flex items-center gap-3 border p-3 pl-4',
+        'k-banner kryo-radius mx-6 mt-4 flex items-center gap-3 border p-3 pl-4',
         tone === 'bad' ? 'border-destructive/50 text-destructive' : 'border-foreground/30 text-muted-foreground',
       )}
     >

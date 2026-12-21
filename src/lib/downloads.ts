@@ -88,11 +88,11 @@ export type Notice = {
   body: string
   gameId: string | null
   /** The sound that goes with it (lib/sound-recipes.ts); the notification one when absent. */
-  sound?: 'ready' | 'achievement' | 'error' | 'downloadFailed'
+  sound?: 'ready' | 'achievement' | 'error' | 'downloadFailed' | 'screenshot'
 }
 
 /** What the PC does once every download is done (suggestion #81); `at` while counting down to it. */
-export type WhenDone = { action: 'sleep' | 'shutdown' | null; at: number | null }
+export type WhenDone = { action: 'start' | 'sleep' | 'shutdown' | null; at: number | null; /** Counting down to `start`: the game. */ gameId?: string | null }
 
 export const downloads = {
   list: () => call<Download[]>('downloads_list'),

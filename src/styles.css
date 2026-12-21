@@ -65,6 +65,35 @@
 [data-radius='round'] { --kryo-radius: 10px; --kryo-radius-pill: 9999px; }
 [data-radius='pill'] { --kryo-radius: 16px; --kryo-radius-pill: 9999px; }
 
+/* One menu system. Every menu, list, picker, popover and tooltip that opens
+   from a control draws its panel from these, in the shell, in the menu view
+   over the Store (popup/PopupApp.tsx, cut to the same corners by menus.rs)
+   and in the Store's own page (lib/popup.ts hands them over). Classic's are
+   how its menus always looked; Shelf sets its own in styles/shelf.css. */
+:root {
+  --k-menu-radius: var(--kryo-radius);
+  --k-menu-item-radius: 0px;
+  --k-menu-pad: 4px 0;
+  --k-menu-shadow: 0 25px 50px -12px rgb(0 0 0 / 0.6);
+  --k-menu-hover: var(--primary);
+  --k-menu-hover-fg: var(--primary-foreground);
+  --k-tip-radius: var(--kryo-radius);
+}
+.k-menu,
+.k-popover {
+  border-radius: var(--k-menu-radius);
+  box-shadow: var(--k-menu-shadow);
+}
+.k-menu {
+  padding: var(--k-menu-pad);
+}
+.k-menu .k-menu__item {
+  border-radius: var(--k-menu-item-radius);
+}
+.k-tip {
+  border-radius: var(--k-tip-radius);
+}
+
 @theme inline {
   --font-sans: var(--kryo-text);
   --font-mono: var(--kryo-text);
@@ -258,19 +287,42 @@ html[data-os='linux'] .kryo-shimmer {
 
 /* A setting a link was sent to (lib/settings-links.ts): a ring in the accent
    for a moment, then nothing, as on kryo.to. */
+/* A search finding, arrived at: the row floods white for a moment, its words
+   turn black in the same breath, then the white drains away and the words come
+   back as they were. The veil is a white layer blended by difference, so text,
+   icons and controls invert together and return in exact proportion to the
+   white leaving; it sits a little away from the words, never cutting a box
+   around them. */
 .kryo-deep-link-target {
-  animation: kryo-deep-link-flash 2000ms ease-out;
-  border-radius: var(--kryo-radius);
+  position: relative;
+  z-index: 0;
+}
+.kryo-deep-link-target::after {
+  content: '';
+  position: absolute;
+  inset: -12px -16px;
+  z-index: 1;
+  pointer-events: none;
+  border-radius: calc(var(--kryo-radius) + 8px);
+  background: #fff;
+  mix-blend-mode: difference;
+  opacity: 0;
+  animation: kryo-deep-link-flash 2200ms cubic-bezier(0.32, 0.72, 0, 1) both;
 }
 @keyframes kryo-deep-link-flash {
-  0%, 70% {
-    box-shadow: 0 0 0 4px color-mix(in oklch, var(--primary) 70%, transparent), 0 0 0 10px color-mix(in oklch, var(--primary) 20%, transparent);
-    background-color: color-mix(in oklch, var(--primary) 8%, transparent);
-  }
-  100% { box-shadow: 0 0 0 4px transparent, 0 0 0 10px transparent; background-color: transparent; }
+  0% { opacity: 0; }
+  9% { opacity: 1; }
+  42% { opacity: 1; }
+  100% { opacity: 0; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .kryo-deep-link-target { animation: none; box-shadow: 0 0 0 4px var(--primary); }
+  .kryo-deep-link-target::after {
+    animation: none;
+    mix-blend-mode: normal;
+    opacity: 1;
+    background: color-mix(in oklch, var(--foreground) 10%, transparent);
+    box-shadow: 0 0 0 1px color-mix(in oklch, var(--foreground) 18%, transparent);
+  }
 }
 
 html[data-window='tray'],
@@ -283,8 +335,10 @@ html[data-window='tray'] #root {
 .tray-panel {
   animation: kryo-pop 180ms var(--kryo-ease-out) both;
   box-sizing: border-box;
-  display: grid;
-  grid-template-rows: auto auto auto auto auto;
+  /* A column with the footer pinned to the bottom: with no recent games the
+     space falls above Exit, not between the rows. */
+  display: flex;
+  flex-direction: column;
   gap: 9px;
   height: 100vh;
   overflow-y: auto;
@@ -404,7 +458,14 @@ html[data-window='tray'] #root {
 .tray-game img { transition: transform 140ms ease, filter 140ms ease; }
 .tray-game:hover img { filter: brightness(1.12); transform: translateY(-2px); }
 .tray-game-empty { color: var(--muted-foreground); }
-.tray-game-empty svg { width: 22px; }
+.tray-game img.tray-loading { background: var(--ph, var(--secondary)); }
+/* Adult art stays blurred unless shown (lib/adult.ts), clipped to its box. */
+.tray-game img.tray-adult { filter: blur(10px) saturate(0.5); clip-path: inset(0 round var(--kryo-radius)); }
+.tray-game:hover img.tray-adult { filter: blur(10px) saturate(0.5) brightness(1.12); }
+/* 24 px: the icons' large tier (pixel-icons.tsx `tierCells`); under 24 draws the 12 px picture. */
+.tray-game-empty svg { width: 24px; }
+/* No cover (or it did not load): the game's title set in the box. */
+.tray-game-title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; padding: 0 4px; font-size: 9px; line-height: 1.2; text-align: center; overflow-wrap: anywhere; color: var(--foreground); }
 .tray-game > span:last-child {
   overflow: hidden;
   font-size: 10px;
@@ -422,6 +483,7 @@ html[data-window='tray'] #root {
   border-radius: min(var(--kryo-radius), 6px);
 }
 .tray-footer {
+  margin-top: auto;
   padding-top: 12px;
   border-top: 1px solid color-mix(in oklch, var(--foreground) 9%, transparent);
 }
@@ -545,13 +607,6 @@ html[data-motion='reduced'] .kryo-matrix > i { animation: none !important; }
 [data-touch] .drag {
   -webkit-app-region: no-drag;
   app-region: no-drag;
-}
-
-/* The window buttons: Windows 11's own glyphs and sizes. */
-.kryo-caption {
-  font-family: 'Segoe Fluent Icons', 'Segoe MDL2 Assets', sans-serif;
-  font-size: 10px;
-  line-height: 1;
 }
 
 /* Game art over the page: a fade into the background, in whatever palette. */
@@ -747,28 +802,28 @@ html[data-window='pet'] #root {
   background: transparent !important;
   overflow: hidden;
 }
-/* The menu's view is exactly the menu's size, and a web view cannot be
-   see-through over the Store's (its corners came out black), so the menu is
-   square and only its rows follow the reader's corners. */
-html[data-window='popup'] [role='menuitem'] {
-  border-radius: min(var(--kryo-radius), 6px);
+/* The menu's view is exactly the menu's size and opaque (a see-through view
+   drew its corners black over the Store, and KB-0006 on Linux). menus.rs cuts
+   it to the panel's own corners, measured here (`menu_ready`): a window
+   region on Windows, a shape on Linux. The page under the panel is the
+   panel's colour, so what the cut leaves of the corners never shows the
+   view's dark fill. */
+html[data-window='popup'],
+html[data-window='popup'] body {
+  background: var(--popover);
 }
-
-/* Linux: the menu view's page is opaque in the window's own background, so the
-   corners around its rounded panel are the window's colour. Left transparent,
-   WebKitGTK filled it white: light square corners on every menu, because the
-   view's rounded shape (menus.rs) does not cut a WebKit view (KB-0273). Never
-   see-through: KB-0006. */
+/* Linux: WebKitGTK ignores that shape on a child view, so nothing is cut
+   (KB-0273). The corners around the rounded panel are the window's own colour
+   there: not the panel's, which made the menu a square, and not clear, which
+   WebKitGTK filled white. */
 html[data-os='linux'][data-window='popup'],
 html[data-os='linux'][data-window='popup'] body {
   background: var(--background);
 }
-
-/* Linux cuts the menu view to the reader's corner style with a shape (menus.rs), so the panel takes the same corners. */
-html[data-os='linux'][data-window='popup'] .kryo-square.border.bg-popover {
-  border-radius: var(--kryo-radius);
-  /* The edge as an inset ring: a real border's anti-aliased pixels outside the
-     arc showed as light specks at each corner of the see-through view. */
+html[data-window='popup'] :is(.k-menu, .k-popover, .k-tip) {
+  /* The edge as an inset ring: a real border's anti-aliased pixels outside
+     the arc showed as light specks at each corner of the cut view. No shadow:
+     the view ends at the panel's edge. */
   border-color: transparent;
   box-shadow: inset 0 0 0 1px var(--border);
 }
@@ -803,6 +858,9 @@ html.kryo-pad .absolute.inset-0:focus {
   to { opacity: 0; transform: translateY(2px) scale(0.97); }
 }
 
+/* Big Picture, no cover: the card sets the title itself (library/Art.tsx), so the caption
+   over the art would say it twice. */
+.kryo-bp-tile:has(> .k-art--failed) > .kryo-bp-caption { display: none; }
 /* Big Picture (bigpicture/BigPicture.tsx): the tile in focus comes forward. */
 .kryo-bp-tile {
   transition: transform var(--kryo-dur-fast) var(--kryo-ease-out), box-shadow var(--kryo-dur-fast);

@@ -4,7 +4,7 @@
 
 Find, download and play Kryoto games in one app. Windows and Linux.
 
-This fork is based on Kryoto Desktop **0.4.2**. It also holds **Kryodeck**, a new
+This fork is based on Kryoto Desktop **0.4.3**. It also holds **Kryodeck**, a new
 Android app in [`android/`](android/), built on top of this base.
 
 **Kryoto** · Tauri 2 (Rust) + React · MIT · [Download](https://kryo.to/desktop) · [All repos](https://github.com/Kryoto-Dev)

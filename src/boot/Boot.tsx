@@ -1,24 +1,26 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { Face } from '@/ui/Face'
 import { ProfileLink, TeamName } from '@/ui/TeamName'
-import { artSrc } from '@/lib/art'
 import { ArrowLeft, Minus, RotateCw, X } from '@/ui/pixel-icons'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { AsciiBar, Button, Matrix } from '@/ui'
 import { AsciiArt } from '@/ui/ascii/AsciiArt'
-import { CoverWall } from '@/ui/CoverWall'
+import { CoverWall, onWallShown, WALL_SHAPE, WALL_START, wallShown } from '@/ui/CoverWall'
 import { WORDMARK } from '@/ui/ascii/cells'
 import { SplashScene } from '@/boot/SplashScene'
 import { RuntimesPrompt, useStartupRuntimes } from '@/boot/RuntimesPrompt'
 import { settledOn, signInShows, SIGN_IN_PATIENCE_MS } from '@/boot/sign-in-page'
 import { call, errorText } from '@/lib/bridge'
 import { DevEndpointNotice } from '@/ui/DevEndpointNotice'
-import { isTauri, exitApp, mountStore, navigateCatalog, openExternal, setStoreVisible, signOut, STORE_HOME } from '@/lib/window'
+import { isTauri, exitApp, mountStore, navigateCatalog, openExternal, setStoreBehind, setStoreVisible, setStoreWall, signOut, STORE_HOME } from '@/lib/window'
 import { isOutage, pokeHealth, useServiceHealth } from '@/lib/health'
 import { BLOCKED_LINE, blockedLine, ESSENTIAL_STEPS } from '@/shell/NetworkBlocked'
 import { HelpButton } from '@/shell/WebView'
 import type { Account } from '@/hooks/useAccount'
 import type { BrowserPageState } from '@/hooks/useBrowserPage'
 import { cn } from '@/lib/utils'
+import { useDialogCount } from '@/lib/prompts'
+import { PreviewReportButton } from '@/shell/PreviewReport'
 
 /**
  * Before the client: the splash box, then the welcome screen with sign-in.
@@ -114,14 +116,17 @@ export function Welcome({
   onContinue,
   onGuest,
   onRetry,
+  ended = false,
 }: {
   account: Account | null | undefined
   page: BrowserPageState
   onContinue: () => void
   onGuest: () => void
   onRetry: () => void
+  /** The kryo.to sign-in ended while the client was open (not a sign-out here): straight to the box, saying so. */
+  ended?: boolean
 }) {
-  const [signingIn, setSigningIn] = useState(false)
+  const [signingIn, setSigningIn] = useState(ended)
   const [switching, setSwitching] = useState(false)
   // A check that takes this long is stuck on kryo.to's side: offer the ways on.
   const checking = account === undefined || switching
@@ -187,13 +192,17 @@ export function Welcome({
   return (
     <Box className="bg-black">
       <CoverWall />
+      {/* Kryoto Desktop Preview: Report reaches here too, signed in or not (sign-in is what breaks most). */}
+      <div className="no-drag absolute right-[76px] top-2.5 z-20">
+        <PreviewReportButton page={signingIn ? 'sign-in box' : 'welcome'} username={account && !account.guest ? account.username : null} />
+      </div>
       <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_60%_55%_at_center,rgba(0,0,0,0.85)_30%,rgba(0,0,0,0.55)_70%,rgba(0,0,0,0.2)_100%)]" />
       <div className="pointer-events-none absolute inset-x-0 bottom-0 h-1/2 bg-gradient-to-t from-background to-transparent" />
 
       <div
         className={cn(
           'relative z-10 grid h-full justify-items-center transition-[padding] duration-500',
-          signingIn ? 'grid-rows-[auto_1fr] gap-5 px-8 pb-8 pt-9' : 'place-content-center gap-10',
+          signingIn ? 'grid-rows-[auto_1fr] gap-4 px-8 pb-5 pt-7' : 'place-content-center gap-10',
         )}
       >
         <div className="grid justify-items-center gap-3">
@@ -212,6 +221,7 @@ export function Welcome({
             page={page}
             onBack={() => setSigningIn(false)}
             onRetry={onRetry}
+            note={ended ? 'Your kryo.to sign-in on this PC ended. Sign in again to carry on where you were.' : null}
           />
         ) : (
           <div className="no-drag kryo-in grid w-80 justify-items-center gap-3" style={{ animationDelay: '900ms' }}>
@@ -225,7 +235,9 @@ export function Welcome({
                 <p role="status" className="text-[10px] uppercase tracking-[0.25em] text-muted-foreground">
                   {retrying
                     ? 'Trying again'
-                    : blocked
+                    : page.error?.local
+                      ? 'The developer endpoint is not answering'
+                      : blocked
                       ? 'kryo.to did not load here'
                       : health.state === 'down'
                         ? 'Kryoto is down right now'
@@ -240,12 +252,13 @@ export function Welcome({
                 {page.error || slow || outage || blocked ? (
                   <>
                     {blocked ? <BlockedLine line={blockedSay} /> : null}
+                    {page.error?.local ? <p className="max-w-xs text-center text-xs leading-relaxed text-muted-foreground">{page.error.message}</p> : null}
                     <Button size="sm" busy={retrying} busyLabel="Trying again" onClick={tryAgain}>
                       <RotateCw className="size-3" />
                       Try again
                     </Button>
                     <GuestButton onGuest={onGuest} />
-                    {blocked ? (
+                    {page.error?.local ? null : blocked ? (
                       <HelpButton />
                     ) : (
                       <button
@@ -262,7 +275,7 @@ export function Welcome({
             ) : account ? (
               <>
                 <ProfileLink username={account.guest ? null : account.username} className="inline-flex max-w-full items-center gap-3 text-sm text-foreground hover:text-primary focus-visible:outline-2 focus-visible:outline-primary">
-                  {account.avatarUrl ? <img decoding="async" src={artSrc(account.avatarUrl) ?? undefined} alt="" className="kryo-pill size-6 object-cover" /> : null}
+                  {account.avatarUrl ? <Face url={account.avatarUrl} name={name} className="size-6 text-[10px]" /> : null}
                   <span className="truncate"><TeamName username={account.guest ? null : account.username}>{name}</TeamName></span>
                 </ProfileLink>
                 <Button variant="primary" size="lg" className="w-full gap-3" onClick={onContinue}>
@@ -335,7 +348,7 @@ function GuestButton({ onGuest }: { onGuest: () => void }) {
 const FINISH_WAIT_MS = 12_000
 
 /** kryo.to's sign-in page in a box, in the Store's web view. */
-export function SignInPanel({ page, onBack, onRetry }: { page: BrowserPageState; onBack: () => void; onRetry: () => void }) {
+export function SignInPanel({ page, onBack, onRetry, note }: { page: BrowserPageState; onBack: () => void; onRetry: () => void; note?: string | null }) {
   const slot = useRef<HTMLDivElement | null>(null)
   // The view's load count when the box asked for the sign-in page: only a
   // load after it is the box's page (`settledOn`, KB-0404).
@@ -343,19 +356,74 @@ export function SignInPanel({ page, onBack, onRetry }: { page: BrowserPageState;
   const loadsNow = useRef(page.loads)
   loadsNow.current = page.loads
 
+  // The covers around the box show through it too, lined up with the ones
+  // outside: the page draws its dimming and form over the shell's own wall
+  // instead of a wall of its own (src-tauri lib.rs `store_behind`).
+  const [seeThrough, setSeeThrough] = useState(false)
+  useEffect(() => {
+    let live = true
+    void setStoreBehind(true).then((on) => live && setSeeThrough(on))
+    return () => {
+      live = false
+      void setStoreBehind(false)
+    }
+  }, [])
+
+  // Linux: the view is opaque, so the page draws the wall itself, from the
+  // same covers, start and place as the shell's (CoverWall), lined up with it
+  // (route 2 of "## Wall sync (site)"). Only kryo.to's covers: the ones the app
+  // ships are not on the site, and with them the page keeps a wall of its own.
+  const [synced] = useState(() => isTauri() && document.documentElement.dataset.os === 'linux' && !!wallShown())
+  const signInPath = synced ? '/login?next=/&wall=sync' : '/login?next=/'
+  useEffect(() => {
+    const el = slot.current
+    if (!synced || !el) return
+    const send = () => {
+      const wall = wallShown()
+      const r = el.getBoundingClientRect()
+      if (!wall?.box || r.width < 2) return
+      void setStoreWall({
+        type: 'kryo-wall',
+        mode: 'sync',
+        ...WALL_SHAPE,
+        covers: wall.covers,
+        start: WALL_START,
+        still: wall.still,
+        // The wall's anchor (the centre of its box) as the page in the slot sees it.
+        x: Math.round(wall.box.left + wall.box.width / 2 - r.left),
+        y: Math.round(wall.box.top + wall.box.height / 2 - r.top),
+      })
+    }
+    send()
+    const off = onWallShown(send)
+    const ro = new ResizeObserver(send)
+    ro.observe(el)
+    window.addEventListener('resize', send)
+    return () => {
+      off()
+      ro.disconnect()
+      window.removeEventListener('resize', send)
+      void setStoreWall({ type: 'kryo-wall', mode: 'site' })
+    }
+  }, [synced])
+
   useEffect(() => {
     const el = slot.current
     if (!el || !isTauri()) return
     let first = true
+    let cancelled = false
     const place = () => {
+      if (cancelled) return
       const r = el.getBoundingClientRect()
       if (r.width < 2 || r.height < 2) return
       // Placed hidden: the page shows once it is a sign-in page (`signInShows`).
-      void mountStore(`${STORE_HOME}login?next=/`, { x: r.left, y: r.top, width: r.width, height: r.height }, false).then(() => {
-        if (!first) return
+      void mountStore(`${STORE_HOME}${signInPath.slice(1)}`, { x: r.left, y: r.top, width: r.width, height: r.height }, false).then(() => {
+        if (cancelled || !first) return
         first = false
         const before = loadsNow.current
-        void navigateCatalog('/login?next=/').finally(() => setAsked(before))
+        void navigateCatalog(signInPath).finally(() => {
+          if (!cancelled) setAsked(before)
+        })
       })
     }
     // After the panel's grow-in has settled, so the page lands where the box is.
@@ -363,6 +431,7 @@ export function SignInPanel({ page, onBack, onRetry }: { page: BrowserPageState;
     const ro = new ResizeObserver(() => !first && place())
     ro.observe(el)
     return () => {
+      cancelled = true
       window.clearTimeout(t)
       ro.disconnect()
       void setStoreVisible(false)
@@ -394,20 +463,35 @@ export function SignInPanel({ page, onBack, onRetry }: { page: BrowserPageState;
   // somewhere else, the box's own words are what the player sees, never an
   // empty frame. Sent back to a sign-in page later (the site bounced it to
   // /login, or wants the email checked), it shows again.
+  // A dialog over the box (an update offered) is drawn below the native view: the page steps aside for it.
+  const dialogs = useDialogCount()
   useEffect(() => {
-    if (isTauri()) void setStoreVisible(shows === 'page')
-  }, [shows])
+    if (isTauri()) void setStoreVisible(shows === 'page' && dialogs === 0)
+  }, [shows, dialogs])
+  // Clear only while the page is what shows: the box's own words (on its way,
+  // stuck) sit on its usual face.
+  const see = seeThrough && shows === 'page'
   const retry = () => {
     setSince(Date.now())
     setNow(Date.now())
     setStale(false)
-    // The page from before the reload is not its answer either.
-    if (asked !== null) setAsked(loadsNow.current)
-    onRetry()
+    // Always ask for the sign-in page itself: retrying the Store's current URL
+    // after a failed initial navigation reloads `/` and loops in "Signing you in".
+    const before = loadsNow.current
+    setAsked(before)
+    if (isTauri()) void navigateCatalog(signInPath)
+    else onRetry()
   }
   return (
-    <section className="no-drag kryo-pop kryo-radius grid min-h-0 w-[460px] grid-rows-[auto_1fr] overflow-hidden border border-border bg-background shadow-2xl shadow-black/70">
-      <header className="flex items-center gap-2 border-b border-border px-2 py-2">
+    <section
+      className={cn(
+        'no-drag kryo-pop kryo-radius grid min-h-0 w-[460px] overflow-hidden border border-border shadow-2xl shadow-black/70',
+        // See-through, the box is its edge and its header bar: the page's own dimming is its face.
+        see ? 'bg-transparent' : 'bg-background',
+        note ? 'grid-rows-[auto_auto_1fr]' : 'grid-rows-[auto_1fr]',
+      )}
+    >
+      <header className="flex items-center gap-2 border-b border-border bg-background px-2 py-2">
         <button
           type="button"
           aria-label="Back"
@@ -428,9 +512,14 @@ export function SignInPanel({ page, onBack, onRetry }: { page: BrowserPageState;
           <RotateCw className="size-3.5" />
         </button>
       </header>
-      <div ref={slot} className="relative grid min-h-0 place-content-center justify-items-center gap-3 bg-background px-6">
+      {note ? (
+        <p role="status" className="border-b border-border bg-background px-3 py-2 text-[11px] leading-relaxed text-foreground">
+          {note}
+        </p>
+      ) : null}
+      <div ref={slot} className={cn('relative grid min-h-0 place-content-center justify-items-center gap-3 px-6', see ? 'bg-transparent' : 'bg-background')}>
         {shows === 'stuck' ? (
-          <SignInStuck reason={page.error?.message ?? null} onRetry={retry} />
+          <SignInStuck reason={page.error?.message ?? null} local={!!page.error?.local} onRetry={retry} />
         ) : shows === 'finishing' ? (
           <>
             <Matrix state="busy" className="size-5 text-foreground/70" />
@@ -452,7 +541,7 @@ export function SignInPanel({ page, onBack, onRetry }: { page: BrowserPageState;
  * sign-in code for this app (src-tauri signin_handoff.rs `sign_in_in_browser`)
  * and needs nothing from the box's web view.
  */
-function SignInStuck({ reason, onRetry }: { reason: string | null; onRetry: () => void }) {
+function SignInStuck({ reason, local, onRetry }: { reason: string | null; local: boolean; onRetry: () => void }) {
   const [browser, setBrowser] = useState<'idle' | 'waiting' | string>('idle')
   const inBrowser = () => {
     setBrowser('waiting')
@@ -465,15 +554,20 @@ function SignInStuck({ reason, onRetry }: { reason: string | null; onRetry: () =
     <>
       <p className="text-xs uppercase tracking-[0.25em] text-primary">The sign-in page did not open</p>
       <p className="max-w-xs text-center text-xs leading-relaxed text-muted-foreground">
-        {reason ?? 'kryo.to did not show its sign-in page here.'} Try again, or sign in in your browser: Kryoto signs in by itself once you approve it there.
+        {local
+          ? reason
+          : `${reason ?? 'kryo.to did not show its sign-in page here.'} Try again, or sign in in your browser: Kryoto signs in by itself once you approve it there.`}
       </p>
       <div className="flex flex-wrap justify-center gap-2">
         <Button variant="primary" onClick={onRetry}>
           Try again
         </Button>
-        <Button busy={browser === 'waiting'} disabled={browser === 'waiting'} onClick={inBrowser}>
-          Sign in in your browser
-        </Button>
+        {/* The browser goes to the same server: no way round a developer endpoint that is not running. */}
+        {local ? null : (
+          <Button busy={browser === 'waiting'} disabled={browser === 'waiting'} onClick={inBrowser}>
+            Sign in in your browser
+          </Button>
+        )}
       </div>
       {browser === 'waiting' ? (
         <p role="status" className="max-w-xs text-center text-[11px] text-muted-foreground">

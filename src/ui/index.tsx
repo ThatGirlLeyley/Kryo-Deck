@@ -3,14 +3,16 @@ import { createPortal } from 'react-dom'
 import { containDialog } from './dialog-focus'
 import { Check as CheckIcon, ChevronDown, Copy, X } from '@/ui/pixel-icons'
 import { cn } from '@/lib/utils'
+import { reducedMotion } from '@/lib/motion'
 import { isTauri, isWeb } from '@/lib/bridge'
 import { anchorId, anchorOf } from '@/lib/setting-anchor'
 import { placeFloat } from './float-place'
+import { ACTION_FAILED_EVENT } from '@/lib/action-failed'
 
 import { Busy } from './Busy'
 export { Busy }
 export { Matrix, type MatrixState } from './Matrix'
-import { closeMenu, onPopupChange, openMenu, popupOpen, pressHandled, warmMenus } from '@/lib/popup'
+import { closeMenu, onPopupChange, openMenu, popupOpen, pressHandled, useStoreShown, warmMenus } from '@/lib/popup'
 
 /**
  * The client's primitives, in kryo.to's voice: tracked uppercase labels,
@@ -23,13 +25,13 @@ import { closeMenu, onPopupChange, openMenu, popupOpen, pressHandled, warmMenus 
 
 /** The site's section heading: `text-xs uppercase tracking-[0.25em]`. */
 export function Label({ children, className }: { children: ReactNode; className?: string }) {
-  return <h2 className={cn('text-xs uppercase tracking-[0.25em] text-primary', className)}>{children}</h2>
+  return <h2 className={cn('k-eyebrow text-xs uppercase tracking-[0.25em] text-primary', className)}>{children}</h2>
 }
 
 /** The small caption under or beside a value. */
 export function Caption({ children, className }: { children: ReactNode; className?: string }) {
   return (
-    <span className={cn('text-[10px] uppercase tracking-wider text-muted-foreground', className)}>{children}</span>
+    <span className={cn('k-caption text-[10px] uppercase tracking-wider text-muted-foreground', className)}>{children}</span>
   )
 }
 
@@ -39,8 +41,8 @@ export function Tag({ children, tone, title, className }: { children: ReactNode;
     <span
       title={title}
       className={cn(
-        'kryo-pill inline-flex shrink-0 items-center gap-1 border px-1.5 py-px text-[9px] uppercase tracking-wider',
-        tone === 'primary' ? 'border-primary/60 text-primary' : 'border-border text-muted-foreground',
+        'k-tag kryo-pill inline-flex shrink-0 items-center gap-1 border px-1.5 py-px text-[9px] uppercase tracking-wider',
+        tone === 'primary' ? 'k-tag--ink border-primary/60 text-primary' : 'border-border text-muted-foreground',
         className,
       )}
     >
@@ -52,9 +54,9 @@ export function Tag({ children, tone, title, className }: { children: ReactNode;
 /** A figure with its caption, in a `dl`: Play time, Speed. */
 export function Stat({ label, value }: { label: string; value: string }) {
   return (
-    <div className="grid gap-1">
+    <div className="k-stat grid gap-1">
       <dt className="text-[10px] uppercase tracking-wider text-muted-foreground">{label}</dt>
-      <dd className="m-0 text-sm tabular-nums text-foreground">{value}</dd>
+      <dd className="k-stat__value m-0 text-sm tabular-nums text-foreground">{value}</dd>
     </div>
   )
 }
@@ -85,15 +87,14 @@ type ButtonProps = Omit<React.ComponentProps<'button'>, 'onClick'> & {
 /** How long work runs before its button shows the matrix. */
 const BUSY_AFTER_MS = 120
 
-/** A pressed button's work failed and nothing else said so (the shell shows a notice). */
-export const ACTION_FAILED_EVENT = 'kryo:action-failed'
+export { ACTION_FAILED_EVENT }
 
 /**
  * Pill buttons. `primary` is the white pill - one per surface.
  *
  * Every press shows it was heard: when `onClick` returns a promise, the button
- * cannot be pressed again until the work ends, and the matrix takes the label's
- * place (the button keeps its width; work done in a blink draws nothing). Work
+ * cannot be pressed again until the work ends, and the matrix takes the icon's
+ * place beside the words (work done in a blink draws nothing). Work
  * that fails with nothing to catch it is reported (ACTION_FAILED_EVENT), so a
  * press never ends in silence.
  */
@@ -115,7 +116,6 @@ export function Button({ variant = 'outline', size = 'md', className, busy = fal
     return () => window.clearTimeout(t)
   }, [running])
   const visible = busy || showing
-  const masked = visible && !busyLabel
   const press = (e: React.MouseEvent<HTMLButtonElement>) => {
     if (working) return
     const work = onClick?.(e)
@@ -133,9 +133,11 @@ export function Button({ variant = 'outline', size = 'md', className, busy = fal
       aria-busy={working || undefined}
       onClick={press}
       className={cn(
-        'kryo-pill kryo-press inline-flex shrink-0 items-center justify-center gap-2 font-bold uppercase tracking-wider disabled:opacity-40',
+        'k-btn kryo-pill kryo-press inline-flex shrink-0 items-center justify-center gap-2 font-bold uppercase tracking-wider disabled:opacity-40',
+        `k-btn--${variant} k-btn--${size}`,
         working && 'disabled:opacity-100',
-        visible && busyLabel && '[&>svg]:hidden',
+        // The mark takes the icon's place, beside the words.
+        visible && '[&>svg]:hidden',
         size === 'sm' && 'h-7 px-3 text-[10px]',
         size === 'md' && 'h-9 px-4 text-[11px]',
         size === 'lg' && 'h-12 px-8 text-sm tracking-[0.2em]',
@@ -146,23 +148,16 @@ export function Button({ variant = 'outline', size = 'md', className, busy = fal
         variant === 'danger' &&
           'border border-destructive/50 text-destructive hover:bg-destructive hover:text-destructive-foreground',
         className,
-        masked && 'relative text-transparent hover:text-transparent [&>svg]:invisible',
       )}
     >
-      {masked ? (
-        <span aria-hidden className={cn('absolute inset-0 grid place-items-center', variant === 'primary' ? 'text-primary-foreground' : 'text-foreground')}>
-          <Busy className="size-3.5" />
-        </span>
-      ) : visible ? (
-        <Busy className="size-3 shrink-0" />
-      ) : null}
+      {visible ? <Busy className="size-3 shrink-0" /> : null}
       {visible && busyLabel ? busyLabel : children}
     </button>
   )
 }
 
 export const iconButtonCls =
-  'kryo-pill kryo-press inline-grid size-8 shrink-0 place-items-center border border-border text-muted-foreground hover:border-foreground hover:text-foreground disabled:opacity-30'
+  'k-iconbtn kryo-pill kryo-press inline-grid size-8 shrink-0 place-items-center border border-border text-muted-foreground hover:border-foreground hover:text-foreground disabled:opacity-30'
 
 /** A round icon button, for chrome. */
 export function IconButton({
@@ -186,8 +181,8 @@ export function IconButton({
 
 /* ── Surfaces ────────────────────────────────────────────── */
 
-export function Card({ children, className }: { children: ReactNode; className?: string }) {
-  return <section className={cn('border border-border bg-card p-5', className)}>{children}</section>
+export function Card({ children, className, style }: { children: ReactNode; className?: string; style?: React.CSSProperties }) {
+  return <section className={cn('k-card border border-border bg-card p-5', className)} style={style}>{children}</section>
 }
 
 export function Modal({
@@ -197,11 +192,14 @@ export function Modal({
   footer,
   wide = false,
   fill = false,
+  actions,
 }: {
   title: string
   onClose: () => void
   children: ReactNode
   footer?: ReactNode
+  /** Beside Close in the header (the Preview's Report button over the setup). */
+  actions?: ReactNode
   wide?: boolean
   /** The body is one pane that fills the dialog (a `Panes` layout). */
   fill?: boolean
@@ -216,7 +214,7 @@ export function Modal({
   return createPortal(
     <div
       ref={overlay}
-      className="kryo-fade fixed inset-0 z-[500] grid place-items-center bg-black/70 p-6 backdrop-blur-sm"
+      className="k-scrim kryo-fade fixed inset-0 z-[500] grid place-items-center bg-black/70 p-6 backdrop-blur-sm"
       onPointerDown={(e) => e.target === e.currentTarget && onClose()}
     >
       <div
@@ -226,21 +224,24 @@ export function Modal({
         aria-modal="true"
         aria-label={title}
         className={cn(
-          'kryo-pop kryo-radius grid max-h-[calc(100vh-48px)] w-full grid-rows-[auto_1fr_auto] overflow-hidden border border-border bg-card shadow-2xl shadow-black/60 outline-none',
+          'k-dialog kryo-pop kryo-radius grid max-h-[calc(100vh-48px)] w-full grid-rows-[auto_1fr_auto] overflow-hidden border border-border bg-card shadow-2xl shadow-black/60 outline-none',
           wide ? 'h-[min(620px,calc(100vh-48px))] max-w-4xl' : 'max-w-lg',
         )}
       >
-        <header className="flex items-center justify-between gap-4 border-b border-border px-5 py-3.5">
-          <Label>{title}</Label>
-          <IconButton label="Close" onClick={onClose} className="size-7">
-            <X className="size-3.5" />
-          </IconButton>
+        <header className="k-dialog__head flex items-center justify-between gap-4 border-b border-border px-5 py-3.5">
+          <Label className="k-dialog__title">{title}</Label>
+          <div className="flex items-center gap-2">
+            {actions}
+            <IconButton label="Close" onClick={onClose} className="size-7">
+              <X className="size-3.5" />
+            </IconButton>
+          </div>
         </header>
         <div className={cn('grid min-h-0 p-5', fill ? 'grid-rows-[minmax(0,1fr)] overflow-hidden' : 'content-start gap-4 overflow-auto')}>
           {children}
         </div>
         {footer ? (
-          <footer className="flex items-center justify-end gap-2 border-t border-border bg-background/40 px-5 py-3">
+          <footer className="k-dialog__foot flex items-center justify-end gap-2 border-t border-border bg-background/40 px-5 py-3">
             {footer}
           </footer>
         ) : null}
@@ -266,7 +267,7 @@ export function Panes<T extends string>({
   // dialog cut off the bottom of both and nothing could reach it (Properties, 2026-11-21).
   return (
     <div className="-m-5 grid h-[calc(100%+2.5rem)] min-h-0 grid-cols-[minmax(0,180px)_minmax(0,1fr)] grid-rows-[minmax(0,1fr)]">
-      <nav aria-label="Sections" className="grid min-h-0 content-start gap-1 overflow-y-auto border-r border-border p-3">
+      <nav aria-label="Sections" className="k-rail grid min-h-0 content-start gap-1 overflow-y-auto border-r border-border p-3">
         {tabs.map(([id, label]) => (
           <button
             key={id}
@@ -274,7 +275,7 @@ export function Panes<T extends string>({
             aria-current={current === id}
             onClick={() => onChange(id)}
             className={cn(
-              'kryo-pill px-3 py-2 text-left text-[11px] uppercase tracking-wider transition-colors',
+              'k-rail__item kryo-pill px-3 py-2 text-left text-[11px] uppercase tracking-wider transition-colors',
               current === id
                 ? 'bg-primary font-bold text-primary-foreground'
                 : 'text-muted-foreground hover:bg-secondary hover:text-foreground',
@@ -292,8 +293,8 @@ export function Panes<T extends string>({
 /** A titled group of settings. Its id is its address in Settings (lib/settings-links.ts): "Desktop pet" is `setting-desktop-pet`. */
 export function Section({ title, children, hint, anchor }: { title: string; children: ReactNode; hint?: ReactNode; anchor?: string }) {
   return (
-    <section id={anchorId(anchor ?? anchorOf(title))} className="grid gap-2.5">
-      <Caption className="font-bold text-foreground/80">{title}</Caption>
+    <section id={anchorId(anchor ?? anchorOf(title))} className="k-section grid gap-2.5">
+      <Caption className="k-section__title font-bold text-foreground/80">{title}</Caption>
       {hint ? <p className="text-xs leading-relaxed text-muted-foreground">{hint}</p> : null}
       {children}
     </section>
@@ -312,19 +313,12 @@ export function MenuList({ items, onDone, autoFocus = true }: { items: MenuEntry
   // A menu opened by pointing at it starts with nothing lit; one opened from the keyboard starts on its first row.
   useLayoutEffect(() => { if (autoFocus) ref.current?.querySelector<HTMLElement>('[role="menuitem"]:not(:disabled)')?.focus() }, [autoFocus])
   return (
-    <div ref={ref} onKeyDown={(e) => {
-      if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return
-      e.preventDefault()
-      const buttons = [...ref.current!.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled)')]
-      const current = buttons.indexOf(document.activeElement as HTMLElement)
-      const index = e.key === 'Home' ? 0 : e.key === 'End' ? buttons.length - 1 : (current + (e.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length
-      buttons[index]?.focus()
-    }}>
+    <div ref={ref} onKeyDown={(e) => menuArrows(e, ref.current)}>
       {items.map((item, i) =>
         'separator' in item ? (
-          <div key={i} className="my-1 h-px bg-border" />
+          <div key={i} className="k-menu__rule my-1 h-px bg-border" />
         ) : 'heading' in item ? (
-          <div key={i} className="px-3 pb-0.5 pt-1.5">
+          <div key={i} className="k-menu__head px-3 pb-0.5 pt-1.5">
             <Caption>{item.heading}</Caption>
           </div>
         ) : (
@@ -338,7 +332,8 @@ export function MenuList({ items, onDone, autoFocus = true }: { items: MenuEntry
               item.onSelect()
             }}
             className={cn(
-              'flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs transition-colors disabled:opacity-40',
+              'k-menu__item flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs transition-colors disabled:opacity-40',
+              item.danger && 'k-menu__item--danger',
               item.danger
                 ? 'text-destructive hover:bg-destructive hover:text-destructive-foreground focus:bg-destructive focus:text-destructive-foreground'
                 : 'text-foreground hover:bg-primary hover:text-primary-foreground focus:bg-primary focus:text-primary-foreground',
@@ -355,7 +350,17 @@ export function MenuList({ items, onDone, autoFocus = true }: { items: MenuEntry
   )
 }
 
-export const MENU_PANEL = 'kryo-pop kryo-radius min-w-52 max-w-[min(420px,calc(100vw-16px))] overflow-y-auto overflow-x-hidden border border-border bg-popover py-1 shadow-2xl shadow-black/60'
+/** Arrows, Home and End between a menu's rows, for any panel of `role="menuitem"` buttons. */
+export function menuArrows(e: React.KeyboardEvent, root: HTMLElement | null) {
+  if (!root || !['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return
+  e.preventDefault()
+  const buttons = [...root.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled)')]
+  const current = buttons.indexOf(document.activeElement as HTMLElement)
+  const index = e.key === 'Home' ? 0 : e.key === 'End' ? buttons.length - 1 : (current + (e.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length
+  buttons[index]?.focus()
+}
+
+export const MENU_PANEL = 'k-menu kryo-pop kryo-radius min-w-52 max-w-[min(420px,calc(100vw-16px))] overflow-y-auto overflow-x-hidden border border-border bg-popover py-1 shadow-2xl shadow-black/60'
 
 /** How close to the window's edge anything that floats may come. */
 const WINDOW_EDGE = 8
@@ -487,10 +492,11 @@ export function useDismiss(open: boolean, ref: React.RefObject<HTMLElement | nul
 /**
  * A trigger with a drop-down menu under it.
  *
- * With `native` (a menu id), in the app the menu opens in the menu view
- * (`lib/popup.ts`) so it can sit over the Store; `nativeOpen` does the opening
- * for anything richer than a list. In the browser preview it falls back to
- * the page menu below.
+ * With `native` (a menu id), in the app and while the Store is on screen, the
+ * menu opens over it (`lib/popup.ts`: in the Store's page or the menu view);
+ * `nativeOpen` does the opening for anything richer than a list. Otherwise,
+ * and in the browser preview, it is the page menu below, drawn in the shell's
+ * own page from the same markup: `panel` for anything richer than a list.
  */
 export function MenuButton({
   trigger,
@@ -513,6 +519,8 @@ export function MenuButton({
   nativeOpen?: (anchor: DOMRect) => void
 }) {
   const [open, setOpen] = useState(false)
+  // Opened from the keyboard: its first row is lit, as in the menu view.
+  const [byKeys, setByKeys] = useState(false)
   const ref = useRef<HTMLDivElement | null>(null)
   const closeBrowser = () => {
     setOpen(false)
@@ -520,7 +528,10 @@ export function MenuButton({
   }
   useDismiss(open, ref, closeBrowser)
   const nativeOpenNow = useNativeOpen(native)
-  const useNative = !!native && isTauri() && !isWeb()
+  const storeShown = useStoreShown()
+  const useNative = !!native && isTauri() && !isWeb() && storeShown
+  // The Store coming up would cover a page menu; it goes, as on any switch of view.
+  useEffect(() => setOpen(false), [storeShown])
   const openNative = (el: HTMLElement, keyboard = false) => {
     const anchor = el.getBoundingClientRect()
     if (nativeOpen) nativeOpen(anchor)
@@ -539,10 +550,17 @@ export function MenuButton({
           if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
           e.preventDefault()
           if (useNative) openNative(e.currentTarget, true)
-          else setOpen(true)
+          else {
+            setByKeys(true)
+            setOpen(true)
+          }
         }}
         onClick={(e) => {
-          if (!useNative) return setOpen(!open)
+          if (!useNative) {
+            // No pointer: Enter or Space.
+            setByKeys(e.detail === 0)
+            return setOpen(!open)
+          }
           // Pointing at it already opened it (a menu bar, below): the click
           // that follows is the same intent, not "close it again".
           if (hoverOpened?.menu === native && Date.now() - hoverOpened.at < 1500) {
@@ -572,7 +590,7 @@ export function MenuButton({
       </button>
       {open && !useNative ? (
         <Floating role="menu" anchor={() => ref.current?.getBoundingClientRect()} align={align} className={MENU_PANEL}>
-          {panel ? panel(closeBrowser) : <MenuList items={items ?? []} onDone={closeBrowser} />}
+          {panel ? panel(closeBrowser) : <MenuList items={items ?? []} onDone={closeBrowser} autoFocus={byKeys} />}
         </Floating>
       ) : null}
     </div>
@@ -634,11 +652,11 @@ export function Check({
       aria-checked={checked}
       disabled={disabled}
       onClick={() => onChange(!checked)}
-      className="kryo-square flex items-center gap-2.5 text-left text-xs text-foreground disabled:opacity-40"
+      className="k-check kryo-square flex items-center gap-2.5 text-left text-xs text-foreground disabled:opacity-40"
     >
       <span
         className={cn(
-          'grid size-4 shrink-0 place-items-center border transition-colors',
+          'k-check__box grid size-4 shrink-0 place-items-center border transition-colors',
           checked ? 'border-primary bg-primary text-primary-foreground' : 'border-border',
         )}
         style={{ borderRadius: 'min(var(--kryo-radius), 5px)' }}
@@ -663,7 +681,7 @@ export function Segmented<T extends string>({
   label?: string
 }) {
   return (
-    <div role="radiogroup" aria-label={label ?? options.map(o => o.label).join(' or ')} className="kryo-pill inline-flex w-fit flex-wrap gap-1 border border-border p-1">
+    <div role="radiogroup" aria-label={label ?? options.map(o => o.label).join(' or ')} className="k-seg kryo-pill inline-flex w-fit flex-wrap gap-1 border border-border p-1">
       {options.map((o) => (
         <button
           key={o.value}
@@ -682,7 +700,7 @@ export function Segmented<T extends string>({
           }}
           onClick={() => onChange(o.value)}
           className={cn(
-            'kryo-pill h-7 px-3 text-[10px] font-bold uppercase tracking-wider transition-colors',
+            'k-seg__opt kryo-pill h-7 px-3 text-[10px] font-bold uppercase tracking-wider transition-colors',
             value === o.value ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground',
           )}
         >
@@ -742,7 +760,8 @@ export function Dropdown<T extends string>({
         }}
         onClick={() => setOpen((o) => !o)}
         className={cn(
-          'kryo-pill flex w-full items-center gap-2 border bg-background text-left text-foreground transition-colors hover:border-foreground/60 aria-expanded:border-foreground',
+          'k-field k-dropdown kryo-pill flex w-full items-center gap-2 border bg-background text-left text-foreground transition-colors hover:border-foreground/60 aria-expanded:border-foreground',
+          size === 'sm' && 'k-field--sm',
           size === 'sm' ? 'h-7 pl-3 pr-2 text-[11px]' : 'h-9 pl-4 pr-3 text-xs',
           emphasis ? 'border-foreground font-bold' : 'border-border',
         )}
@@ -770,7 +789,7 @@ export function Dropdown<T extends string>({
                 dismiss()
                 onChange(o.value)
               }}
-              className="kryo-square flex w-full items-center gap-2.5 px-3 py-2 text-left text-xs text-foreground transition-colors hover:bg-primary hover:text-primary-foreground"
+              className="k-menu__item kryo-square flex w-full items-center gap-2.5 px-3 py-2 text-left text-xs text-foreground transition-colors hover:bg-primary hover:text-primary-foreground"
             >
               <span className="grid size-3.5 place-items-center">{o.value === value ? <CheckIcon className="size-3.5" /> : null}</span>
               <span className="grow truncate">{o.label}</span>
@@ -784,13 +803,13 @@ export function Dropdown<T extends string>({
 }
 
 export const inputCls =
-  'kryo-pill h-9 w-full border border-border bg-background px-4 text-xs text-foreground outline-none transition-colors placeholder:text-muted-foreground focus:border-foreground'
+  'k-field kryo-pill h-9 w-full border border-border bg-background px-4 text-xs text-foreground outline-none transition-colors placeholder:text-muted-foreground focus:border-foreground'
 
 /** One command line, selectable, with a copy button - the site's CommandBlock. */
 export function CommandLine({ text }: { text: string }) {
   const [copied, setCopied] = useState(false)
   return (
-    <div className="kryo-radius flex items-stretch overflow-hidden border border-border bg-background">
+    <div className="k-command kryo-radius flex items-stretch overflow-hidden border border-border bg-background">
       <code className="kryo-ascii-art min-w-0 flex-1 select-text break-all px-3 py-2.5 text-[11px] leading-relaxed text-foreground">
         {text}
       </code>
@@ -830,14 +849,59 @@ export function asciiTrack(fraction: number, cells: number): string {
   return FILLED.repeat(Math.min(whole, cells)) + head + EMPTY.repeat(Math.max(0, cells - whole - (head ? 1 : 0)))
 }
 
-function sweep(tick: number, cells: number): string {
-  const width = 5
-  const max = Math.max(0, cells - width)
-  const step = max ? Math.abs(tick) % (max * 2) : 0
-  const pos = step <= max ? step : max * 2 - step
+/**
+ * Work with no total: a run of blocks travels left to right an eighth of a
+ * cell a tick, its head in the eighth blocks and its tail in a half block, and
+ * comes round again from the left. It bounced a whole cell at a time before,
+ * which read as a stutter.
+ */
+export function sweep(tick: number, cells: number): string {
+  const width = Math.max(2, Math.min(6, Math.round(cells / 4)))
+  const lap = (cells + width) * 8
+  const head = (((Math.abs(tick) % lap) + lap) % lap)
+  const tail = head - width * 8
   let out = ''
-  for (let i = 0; i < cells; i++) out += i >= pos && i < pos + width ? FILLED : EMPTY
+  for (let i = 0; i < cells; i++) {
+    const from = Math.max(i * 8, tail)
+    const to = Math.min(i * 8 + 8, head)
+    const covered = Math.max(0, to - from)
+    if (covered >= 8) out += FILLED
+    else if (covered === 0) out += EMPTY
+    // The head: filled from the cell's left.
+    else if (from === i * 8) out += PARTIAL[covered] || EMPTY
+    // The tail: filled from the cell's right, which only a half block draws.
+    else out += covered >= 4 ? '▐' : EMPTY
+  }
   return out
+}
+
+/**
+ * The bar's drawn progress, carried to each new figure over the next quarter
+ * second in eighth-cell steps. Downloads report four times a second, so a fast
+ * one hopped half a cell or more at each report; now it runs. Going back, a
+ * leap of more than a quarter, the first figure and reduced motion are drawn
+ * at once. The percentage beside it is always the real one.
+ */
+function useGlide(target: number | null): number | null {
+  const [drawn, setDrawn] = useState(target)
+  const at = useRef(target)
+  useEffect(() => {
+    const from = at.current
+    if (target === null || from === null || target <= from || target - from > 0.25 || reducedMotion()) {
+      at.current = target
+      setDrawn(target)
+      return
+    }
+    const start = performance.now()
+    const id = window.setInterval(() => {
+      const k = Math.min(1, (performance.now() - start) / 240)
+      at.current = from + (target - from) * k
+      setDrawn(at.current)
+      if (k >= 1) window.clearInterval(id)
+    }, 40)
+    return () => window.clearInterval(id)
+  }, [target])
+  return drawn
 }
 
 /** Progress as the site draws it. `null` sweeps, for work with no total. */
@@ -852,21 +916,24 @@ export function AsciiBar({
   className?: string
   showPct?: boolean
 }) {
-  const [tick, setTick] = useState(0)
+  // Under reduced motion the run of blocks holds still in the middle of the track.
+  const [tick, setTick] = useState(() => (reducedMotion() ? Math.round(cells * 0.6) * 8 : 0))
   useEffect(() => {
-    if (fraction !== null) return
-    const t = window.setInterval(() => setTick((n) => n + 1), 110)
+    if (fraction !== null || reducedMotion()) return
+    // An eighth of a cell every 40 ms: about three cells a second, as before, without the jumps.
+    const t = window.setInterval(() => setTick((n) => n + 1), 40)
     return () => window.clearInterval(t)
   }, [fraction])
+  const drawn = useGlide(fraction)
   return (
     <span
       role="progressbar"
       aria-valuenow={fraction === null ? undefined : Math.round(fraction * 100)}
       aria-valuemin={0}
       aria-valuemax={100}
-      className={cn('kryo-ascii-art inline-flex items-baseline gap-2 whitespace-pre text-xs leading-none', className)}
+      className={cn('k-progress kryo-ascii-art inline-flex items-baseline gap-2 whitespace-pre text-xs leading-none', className)}
     >
-      <span>{fraction === null ? sweep(tick, cells) : asciiTrack(fraction, cells)}</span>
+      <span>{drawn === null ? sweep(tick, cells) : asciiTrack(drawn, cells)}</span>
       {showPct ? (
         <span className="w-12 text-right tabular-nums text-muted-foreground">
           {fraction === null ? '···' : `${(fraction * 100).toFixed(fraction >= 0.995 ? 0 : 1)}%`}

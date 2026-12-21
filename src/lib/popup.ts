@@ -1,18 +1,26 @@
-import { createElement, isValidElement, type ReactNode } from 'react'
+import { createElement, isValidElement, useSyncExternalStore, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { Check } from '@/ui/pixel-icons'
 import { call, errorText, isTauri, on } from '@/lib/bridge'
 import { logWarn } from '@/lib/log'
 import type { Inbox } from '@/hooks/useInbox'
+import type { FindingsView } from '@/shell/SearchFindings'
 
 /**
  * Menus over the Store.
  *
  * The Store is a native web view on top of the shell, so a menu drawn in the
- * shell's page would open *under* it. In the app, menus are drawn by one more
- * web view inside the main window, stacked above the Store (`menus.rs`). This
- * side sends what to draw and where, runs whatever gets picked, and keeps
- * track of which menu is open so its trigger can light up.
+ * shell's page would open *under* it. While the Store is on screen, menus that
+ * reach over it are drawn in the Store's own page (a plain list on a kryo.to
+ * page, `menus.rs` `draw_in_store`) or by one more web view inside the main
+ * window, stacked above the Store (everything else). This side sends what to
+ * draw and where, runs whatever gets picked, and keeps track of which menu is
+ * open so its trigger can light up.
+ *
+ * With the Store off screen nothing comes through here: every menu, the
+ * bell's list, the search's findings and tooltips are plain elements of the
+ * shell's page (`MenuButton`, `useStoreShown`). That second view cannot be
+ * see-through on Linux, where its corners came out square (KB-0273).
  */
 
 export type PopupItem =
@@ -31,15 +39,22 @@ export type MenuColors = {
   destructive: string
   destructiveForeground: string
   radius: string
+  /** The one menu system's values (styles.css `--k-menu-*`), so the Store's page draws the same menu. */
+  itemRadius: string
+  pad: string
+  shadow: string
+  hover: string
+  hoverForeground: string
   font: string
 }
 
-export type PopupLook = { palette: string; radius: string; font: string | undefined; season?: string; theme: 'light' | 'dark'; colors?: MenuColors }
+export type PopupLook = { palette: string; radius: string; font: string | undefined; season?: string; design?: string; density?: string; contrast?: string; transparency?: string; theme: 'light' | 'dark'; colors?: MenuColors }
 
 export type PopupPayload =
   | { menu: string; kind: 'menu'; items: PopupItem[]; minWidth?: number; focus?: boolean; look: PopupLook }
   | { menu: string; kind: 'inbox'; inbox: Inbox; look: PopupLook }
   | { menu: string; kind: 'tip'; text: string; look: PopupLook }
+  | { menu: string; kind: 'search'; view: FindingsView; look: PopupLook }
 
 /** A menu entry the shell hands over: the same shape the page menus use. */
 export type NativeEntry =
@@ -54,6 +69,7 @@ let handlers = new Map<string, () => void>()
 let current: string | null = null
 const listeners = new Set<(open: string | null) => void>()
 const hoverListeners = new Set<(inside: boolean) => void>()
+const pointListeners = new Set<(index: number) => void>()
 let wired = false
 /** The open menu is on screen, and not still on its way there. */
 let shown = false
@@ -85,6 +101,7 @@ function wire() {
     if (back && menu) document.querySelector<HTMLElement>(`[data-menu="${CSS.escape(menu)}"]`)?.focus({ preventScroll: true })
   })
   void on<boolean>('menu-hover', (inside) => hoverListeners.forEach((l) => l(inside)))
+  void on<number>('menu-point', (index) => pointListeners.forEach((l) => l(index)))
   // A press anywhere in the shell closes the open menu, its own trigger
   // included. A menu still on its way stays: on its trigger that press is the
   // same request again, and the first menu of a session takes a moment.
@@ -92,6 +109,8 @@ function wire() {
     'pointerdown',
     (e) => {
       if (!current) return
+      // The search's own field: typing there goes on with its findings open.
+      if ((e.target as Element | null)?.closest?.('[data-menu-host]')?.getAttribute('data-menu-host') === current) return
       const trigger = (e.target as Element | null)?.closest?.('[data-menu]')
       const own = trigger?.getAttribute('data-menu') === current
       if (own && !shown) return
@@ -119,14 +138,19 @@ function menuColors(): MenuColors {
     primaryForeground: v('--primary-foreground'),
     destructive: v('--destructive'),
     destructiveForeground: v('--destructive-foreground'),
-    radius: v('--kryo-radius'),
+    radius: v('--k-menu-radius'),
+    itemRadius: v('--k-menu-item-radius'),
+    pad: v('--k-menu-pad'),
+    shadow: v('--k-menu-shadow'),
+    hover: v('--k-menu-hover'),
+    hoverForeground: v('--k-menu-hover-fg'),
     font: getComputedStyle(document.body).fontFamily,
   }
 }
 
 function look(): PopupLook {
   const d = document.documentElement.dataset
-  return { palette: d.palette ?? 'monochrome', radius: d.radius ?? 'pill', font: d.font, season: d.season, theme: document.documentElement.classList.contains('dark') ? 'dark' : 'light', colors: menuColors() }
+  return { palette: d.palette ?? 'monochrome', radius: d.radius ?? 'pill', font: d.font, season: d.season, design: d.design, density: d.density, contrast: d.contrast, transparency: d.transparency, theme: document.documentElement.classList.contains('dark') ? 'dark' : 'light', colors: menuColors() }
 }
 
 function iconMarkup(icon: ReactNode): string | undefined {
@@ -196,6 +220,38 @@ export async function openInbox(
   )
 }
 
+/**
+ * The row search's findings over the Store (RowSearch.tsx), drawn again each
+ * time they change. The keyboard stays in the search field; the menu view
+ * reports a row picked (`onPick`) and a row pointed at (`onSearchPoint`).
+ */
+export function showSearch(anchor: DOMRect | Anchor, view: FindingsView, onPick: (index: number) => void) {
+  wire()
+  handlers = new Map(view.rows.map((_, i) => [`search:${i}`, () => onPick(i)] as const))
+  setCurrent('search')
+  void call('menu_open', { scale: window.devicePixelRatio || null, viewportWidth: window.innerWidth, anchor: anchorOf(anchor), right: false, payload: { menu: 'search', kind: 'search', view, look: look() } }).catch(
+    (e: unknown) => openFailed('search', e),
+  )
+}
+
+export function closeSearch() {
+  if (current === 'search') closeMenu()
+  // A redraw still on its way when the search closed can put the findings
+  // back up after the close: close them again once it has landed.
+  window.setTimeout(() => {
+    if (current !== 'search') void call('menu_close', { menu: 'search' }).catch(() => {})
+  }, 400)
+}
+
+/** The pointer on a row of the search's findings, over the Store. */
+export function onSearchPoint(fn: (index: number) => void) {
+  wire()
+  pointListeners.add(fn)
+  return () => {
+    pointListeners.delete(fn)
+  }
+}
+
 export function closeMenu() {
   if (!current) return
   const menu = current
@@ -206,9 +262,24 @@ export function closeMenu() {
 /** Where the Store's view is while it is on screen (`lib/window.ts`). */
 let storeBox: { x: number; y: number; width: number; height: number } | null = null
 let storeShown = false
+const storeListeners = new Set<() => void>()
 export function noteStore(box: typeof storeBox, shown?: boolean) {
   if (box) storeBox = box
-  if (shown !== undefined) storeShown = shown
+  if (shown !== undefined && shown !== storeShown) {
+    storeShown = shown
+    storeListeners.forEach((l) => l())
+  }
+}
+
+/** Whether the Store's view is on screen, so a menu from the shell would open under it. */
+export function useStoreShown(): boolean {
+  return useSyncExternalStore(
+    (fn) => {
+      storeListeners.add(fn)
+      return () => storeListeners.delete(fn)
+    },
+    () => storeShown,
+  )
 }
 
 /** Whether this part of the window is under the Store: anything the shell draws there is covered. */

@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { stampLook } from '@/lib/settings'
 import { Check as CheckIcon } from '@/ui/pixel-icons'
 import { call, on } from '@/lib/bridge'
 import type { PopupItem, PopupPayload } from '@/lib/popup'
 import { cn } from '@/lib/utils'
-import { NewDot } from '@/ui/FeatureNotice'
+import { InboxList } from '@/popup/InboxList'
+import { SearchFindings } from '@/shell/SearchFindings'
 
 /**
  * The menu view's page: draws the menu (or the notification list) the shell
@@ -38,6 +40,8 @@ export function PopupApp() {
       else delete html.dataset.season
       if (p.look.font) html.dataset.font = p.look.font
       else delete html.dataset.font
+      // Design and Shelf's options, as the window that opened the menu has them.
+      stampLook({ design: p.look.design === 'classic' ? 'classic' : 'shelf', density: p.look.density === 'compact' ? 'compact' : undefined, contrast: p.look.contrast === 'more' ? 'more' : undefined, transparency: p.look.transparency === 'solid' ? 'solid' : undefined }, false)
       focused.current = false
       showing.current = p.menu
       asked.current += 1
@@ -94,9 +98,12 @@ export function PopupApp() {
       const el = box.current
       if (cancelled || !el) return
       // With this page's own pixel ratio: it can differ from the shell's.
-      void call('menu_ready', { menu: payload.menu, width: el.offsetWidth, height: el.offsetHeight, scale: window.devicePixelRatio })
+      // Its corners too, so the view is cut to them (menus.rs).
+      const radius = parseFloat(getComputedStyle(el).borderTopLeftRadius) || 0
+      void call('menu_ready', { menu: payload.menu, width: el.offsetWidth, height: el.offsetHeight, scale: window.devicePixelRatio, radius })
         .then(() => {
-          if (cancelled || !box.current || payload.kind === 'tip') return
+          // The search's findings scroll their own list, and the keyboard stays in the shell's field.
+          if (cancelled || !box.current || payload.kind === 'tip' || payload.kind === 'search') return
           // Measured at its full height above; placed, the view may be shorter
           // (menus.rs keeps it inside the window), and the rest scrolls: the
           // wheel, the arrow keys (each row is scrolled to) and a controller.
@@ -114,6 +121,13 @@ export function PopupApp() {
 
   const select = useCallback((id: string) => void call('menu_pick', { id }), [])
 
+  // The search's lit row, moved from the shell's field with the arrows, kept in view.
+  useEffect(() => {
+    if (payload?.kind !== 'search') return
+    const row = payload.view.rows[payload.view.active]
+    if (row) document.getElementById(`row-search-${row.key}`)?.scrollIntoView({ block: 'nearest' })
+  }, [payload])
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') return void call('menu_close', { menu: showing.current, back: true })
@@ -130,9 +144,22 @@ export function PopupApp() {
   }, [])
 
   if (!payload) return null
+  if (payload.kind === 'search') {
+    return (
+      <div
+        ref={box}
+        onPointerEnter={() => void call('menu_hover', { inside: true })}
+        onPointerLeave={() => void call('menu_hover', { inside: false })}
+        // The view is cut to this panel's corners (menus.rs, from `menu_ready`'s radius).
+        className="k-popover flex w-[23rem] flex-col overflow-hidden border border-border bg-popover p-1 text-popover-foreground"
+      >
+        <SearchFindings view={payload.view} onPick={(i) => select(`search:${i}`)} onPoint={(index) => void call('menu_point', { index })} />
+      </div>
+    )
+  }
   if (payload.kind === 'tip') {
     return (
-      <div ref={box} key={seq} role="tooltip" className="kryo-square w-max max-w-64 border border-border bg-popover px-2 py-1 text-[10px] leading-snug text-popover-foreground">
+      <div ref={box} key={seq} role="tooltip" className="k-tip w-max max-w-64 border border-border bg-popover px-2 py-1 text-[10px] leading-snug text-popover-foreground">
         {payload.text}
       </div>
     )
@@ -156,10 +183,10 @@ export function PopupApp() {
       }}
       // One column that keeps to the panel: left to its content, a long title
       // stretched it past the edge, cut the text and pushed Mark all read out of sight.
-      className="kryo-square grid w-max grid-cols-[minmax(0,1fr)] gap-0.5 overflow-hidden border border-border bg-popover p-1 outline-none [scrollbar-width:thin]"
+      className="k-menu grid w-max grid-cols-[minmax(0,1fr)] gap-0.5 overflow-hidden border border-border bg-popover outline-none [scrollbar-width:thin]"
       style={payload.kind === 'menu' ? { minWidth: payload.minWidth ?? 200, maxWidth: 420 } : { width: 320 }}
     >
-      {payload.kind === 'menu' ? <Items items={payload.items} onSelect={select} /> : <InboxList payload={payload} onSelect={select} />}
+      {payload.kind === 'menu' ? <Items items={payload.items} onSelect={select} /> : <InboxList inbox={payload.inbox} onOpen={(i) => select(`${payload.menu}:open:${i}`)} onRead={() => select(`${payload.menu}:read`)} onAll={() => select(`${payload.menu}:all`)} />}
     </div>
   )
 }
@@ -182,7 +209,8 @@ function Items({ items, onSelect }: { items: PopupItem[]; onSelect: (id: string)
             disabled={item.disabled}
             onClick={() => onSelect(item.id)}
             className={cn(
-              'flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs outline-none disabled:opacity-40',
+              'k-menu__item flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs outline-none disabled:opacity-40',
+              item.danger && 'k-menu__item--danger',
               item.danger
                 ? 'text-destructive focus:bg-destructive focus:text-destructive-foreground'
                 : 'text-foreground focus:bg-primary focus:text-primary-foreground',
@@ -200,56 +228,6 @@ function Items({ items, onSelect }: { items: PopupItem[]; onSelect: (id: string)
           </button>
         ),
       )}
-    </>
-  )
-}
-
-function InboxList({ payload, onSelect }: { payload: Extract<PopupPayload, { kind: 'inbox' }>; onSelect: (id: string) => void }) {
-  const { inbox, menu } = payload
-  return (
-    <>
-      <div className="flex items-center justify-between gap-3 py-1 pl-3 pr-1">
-        <span className="min-w-0 flex-1 truncate text-[10px] uppercase tracking-[0.25em] text-primary">Notifications</span>
-        {inbox.unreadCount ? (
-          <button
-            type="button"
-            role="menuitem"
-            className="shrink-0 whitespace-nowrap px-2.5 py-1.5 text-[10px] uppercase tracking-wider text-muted-foreground outline-none focus:bg-secondary focus:text-foreground"
-            onClick={() => onSelect(`${menu}:read`)}
-          >
-            Mark all read
-          </button>
-        ) : null}
-      </div>
-      {inbox.notifications.length === 0 ? (
-        <p className="px-3 pb-3 pt-1 text-xs text-muted-foreground">Nothing new.</p>
-      ) : (
-        inbox.notifications.map((n, i) => (
-          <button
-            key={n.id}
-            type="button"
-            role="menuitem"
-            onClick={() => onSelect(`${menu}:open:${i}`)}
-            className="flex w-full items-start gap-2.5 px-3 py-2 text-left outline-none focus:bg-secondary"
-          >
-            <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
-              <span className="line-clamp-2 text-xs text-foreground">{n.title}</span>
-              <span className="line-clamp-2 text-[11px] leading-snug text-muted-foreground">{n.body}</span>
-            </span>
-            {n.readAt ? null : <NewDot className="mt-1.5" />}
-          </button>
-        ))
-      )}
-      <div className="mt-0.5 border-t border-border pt-0.5">
-        <button
-          type="button"
-          role="menuitem"
-          className="w-full px-3 py-2 text-left text-[10px] uppercase tracking-wider text-muted-foreground outline-none focus:bg-secondary focus:text-foreground"
-          onClick={() => onSelect(`${menu}:all`)}
-        >
-          See all notifications
-        </button>
-      </div>
     </>
   )
 }

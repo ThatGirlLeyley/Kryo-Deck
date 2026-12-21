@@ -37,8 +37,19 @@ pub struct Settings {
     pub radius: String,
     /// `teletext` (the house face) or `mono`.
     pub font: String,
+    /// `shelf` (Kryoto Shelf, December 2026, the default) or `classic` (the
+    /// design before it). The device's own choice: a signed-in account's
+    /// (kryo.to, Appearance > Design) wins and is mirrored here.
+    pub design: String,
+    /// Shelf's density: `comfortable` or `compact`. Followed like `design`.
+    pub density: String,
+    /// Shelf's contrast: `standard` or `more`.
+    pub contrast: String,
+    /// Shelf's frosted surfaces: `glass` or `solid`. Always CSS inside an
+    /// opaque window, never a see-through one (KB-0006).
+    pub transparency: String,
     /// How large everything is drawn, in percent (text_size.rs): 90, 100,
-    /// 110, 125 or 150. Its own commands change it; a page save keeps it.
+    /// 112, 125 or 150. Its own commands change it; a page save keeps it.
     pub text_size: u32,
     /// Show adult games' art unblurred. Off by default, as on kryo.to.
     pub show_adult: bool,
@@ -57,6 +68,11 @@ pub struct Settings {
     pub close_to_tray: bool,
     /// Start (to the tray) when you sign in to Windows.
     pub start_with_system: bool,
+    /// A desktop shortcut for each game once it is installed (Suggestion #129).
+    pub auto_shortcut: bool,
+    /// The companion panel (Suggestion #134): Ctrl+Shift+Tab over a running
+    /// game shows Kryoto's friends and chat beside it (companion.rs). Off by default.
+    pub companion: bool,
     /// Buttons press in under the pointer, as on kryo.to.
     pub press_effect: bool,
     /// Add play time to the account on kryo.to (community statistics).
@@ -127,6 +143,8 @@ pub struct Settings {
     pub pet_pos: Option<[i32; 2]>,
     /// What Discord shows while a game runs (discord_rpc/).
     pub discord: DiscordPresence,
+    /// Screenshots of running games: the key, the format, the folder (screenshots/).
+    pub screenshots: crate::screenshots::ShotSettings,
     /// Patchbay (patchbay/): a server of the player's own for cloud saves,
     /// instead of kryo.to. Empty is kryo.to.
     pub saves_endpoint: String,
@@ -269,6 +287,10 @@ impl Default for Settings {
             theme: "account".into(),
             radius: "pill".into(),
             font: "teletext".into(),
+            design: "shelf".into(),
+            density: "comfortable".into(),
+            contrast: "standard".into(),
+            transparency: "glass".into(),
             text_size: crate::text_size::DEFAULT,
             show_adult: false,
             follow_account: true,
@@ -277,6 +299,8 @@ impl Default for Settings {
             send_reports: true,
             close_to_tray: true,
             start_with_system: false,
+            auto_shortcut: true,
+            companion: false,
             press_effect: true,
             share_playtime: true,
             connections: 16,
@@ -304,6 +328,7 @@ impl Default for Settings {
             pet_size: "normal".into(),
             pet_pos: None,
             discord: DiscordPresence::default(),
+            screenshots: crate::screenshots::ShotSettings::default(),
             saves_endpoint: String::new(),
             saves_mode: String::new(),
             saves_local_dir: String::new(),
@@ -538,6 +563,23 @@ fn recover_settings_file(target: &std::path::Path, current: Settings) -> Result<
     Ok(settings)
 }
 
+/// The Shelf options, each to one of its values (kryo.to's CONTRACT): anything
+/// else, an old file or a hand edit, is the default.
+fn clean_look(s: &mut Settings) {
+    if s.design != "classic" {
+        s.design = "shelf".into();
+    }
+    if s.density != "compact" {
+        s.density = "comfortable".into();
+    }
+    if s.contrast != "more" {
+        s.contrast = "standard".into();
+    }
+    if s.transparency != "solid" {
+        s.transparency = "glass".into();
+    }
+}
+
 /// Each seen notice once, none from another version's intro or lost-games
 /// look, and at most 64, the newest: every writer adds to the end, so cutting
 /// the end lost the notice just seen and it came back each start.
@@ -589,6 +631,7 @@ pub fn settings_save(app: AppHandle, mut settings: Settings) -> Result<Settings,
     if !matches!(settings.debrid.as_str(), "" | "real-debrid" | "torbox") {
         settings.debrid = String::new();
     }
+    clean_look(&mut settings);
     settings.player_name = crate::player_name::clean(&settings.player_name).unwrap_or_default();
     settings.game_language = crate::player_name::clean_language(&settings.game_language).unwrap_or_default();
     if !matches!(settings.cloud_saves_restore.as_str(), "auto" | "ask") {
@@ -622,6 +665,18 @@ pub fn settings_save(app: AppHandle, mut settings: Settings) -> Result<Settings,
     }
     settings.saves_local_keep = settings.saves_local_keep.clamp(1, 100);
     settings.discord.clean();
+    settings.screenshots.clean(&before.screenshots);
+    // The screenshots folder is `screenshots_set_dir`'s, which moves the
+    // pictures there: a page's older copy must not point it elsewhere.
+    settings.screenshots.dir = before.screenshots.dir.clone();
+    // The screenshots folder follows the library folder only until there are
+    // screenshots in it: then it stays where they are.
+    if settings.library_dir != before.library_dir && settings.screenshots.dir.is_empty() {
+        let old = crate::screenshots::root(&before);
+        if std::fs::read_dir(&old).is_ok_and(|mut d| d.next().is_some()) {
+            settings.screenshots.dir = old.to_string_lossy().into_owned();
+        }
+    }
     if !crate::pet::is_mascot(&settings.pet_mascot) {
         settings.pet_mascot = "telly".into();
     }
@@ -649,6 +704,9 @@ pub fn settings_save(app: AppHandle, mut settings: Settings) -> Result<Settings,
     write(&app, &settings)?;
     if before.discord != settings.discord {
         crate::discord_rpc::refresh(&app);
+    }
+    if before.screenshots.key != settings.screenshots.key || before.companion != settings.companion {
+        crate::screenshots::sync(&app);
     }
     if before.pet != settings.pet || before.pet_mascot != settings.pet_mascot {
         crate::pet::sync(&app);

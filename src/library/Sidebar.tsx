@@ -1,12 +1,16 @@
-import { Fragment, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { Fragment, memo, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { artSrc, reportArt } from '@/lib/art'
 import { coverFor } from '@/lib/game-artwork'
 import { iconsFor } from '@/lib/game-icon'
 import { usePersisted } from '@/hooks/usePersisted'
 import { ChevronDown, ChevronRight, CircleCheck, Check, Download as DownloadIcon, ExternalLink, EyeOff, Home, ListChecks, Plus, Search, Square, Trash2, X } from '@/ui/pixel-icons'
 import { ContextMenu, asciiTrack, Dropdown, type MenuEntry } from '@/ui'
-import { isActive, progressOf, type Download } from '@/lib/downloads'
-import type { LibraryGame } from '@/lib/library'
+import { FittedTitle } from '@/ui/Picture'
+import { isActive, isWorking, progressOf, type Download } from '@/lib/downloads'
+import { capsulesFor, type LibraryGame } from '@/lib/library'
+import { useDesign } from '@/lib/design'
+import { NameProgress } from '@/ui/NameProgress'
+import { Art } from '@/library/Art'
 import { launcherName } from '@/lib/launchers'
 import { cn } from '@/lib/utils'
 import { adultBlur, useHideAdult, useShowAdult } from '@/lib/adult'
@@ -15,6 +19,7 @@ import { gameContext } from '@/library/context'
 import { BranchTag, copyLabel } from '@/library/BranchTag'
 import { askInstall, collections, useCollections, type Collection, type CollectionGame } from '@/lib/collections'
 import { NewDot } from '@/ui/FeatureNotice'
+import { requestPath } from '@/lib/game-help'
 
 type Shelf = 'installed' | 'saved' | SavedStatus
 
@@ -46,7 +51,7 @@ const bare = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '')
  * Last of all, folded, the games the player hid: out of every list above, found
  * again by opening the group or searching. They run and update as usual.
  */
-export function Sidebar({
+export const Sidebar = memo(function Sidebar({
   games,
   downloads,
   running,
@@ -207,15 +212,22 @@ export function Sidebar({
     { separator: true },
     { label: 'Remove from list', icon: <Trash2 />, onSelect: () => void runBulk(null) },
   ]
-  const count = (st: SavedStatus) => shelved.filter((e) => e.status === st).length
-  // "Everything" is what they play; "Not interested" keeps its own shelf.
-  const played = shelved.filter((e) => isPlayStatus(e.status))
-  const shelfOptions = [
-    { value: 'installed' as Shelf, label: 'On this PC', hint: String(games.filter((g) => !g.hidden).length) },
-    ...(played.length ? [{ value: 'saved' as Shelf, label: 'Everything on kryo.to', hint: String(played.length) }] : []),
-    ...STATUSES.filter((st) => count(st) > 0).map((st) => ({ value: st as Shelf, label: STATUS_LABEL[st], hint: String(count(st)) })),
-  ]
-  const pending = downloads.filter((d) => (isActive(d) || d.status === 'paused') && matches(d.meta.title))
+  const shelfOptions = useMemo(() => {
+    const count = (st: SavedStatus) => shelved.filter((e) => e.status === st).length
+    // "Everything" is what they play; "Not interested" keeps its own shelf.
+    const played = shelved.filter((e) => isPlayStatus(e.status))
+    return [
+      { value: 'installed' as Shelf, label: 'On this PC', hint: String(games.filter((g) => !g.hidden).length) },
+      ...(played.length ? [{ value: 'saved' as Shelf, label: 'Everything on kryo.to', hint: String(played.length) }] : []),
+      ...STATUSES.filter((st) => count(st) > 0).map((st) => ({ value: st as Shelf, label: STATUS_LABEL[st], hint: String(count(st)) })),
+    ]
+  }, [games, shelved])
+  const design = useDesign()
+  const pending = useMemo(
+    () => downloads.filter((d) => (isActive(d) || d.status === 'paused') && matches(d.meta.title)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [downloads, q],
+  )
   const shownLists = useMemo(
     () =>
       lists.collections
@@ -255,7 +267,7 @@ export function Sidebar({
           <span aria-hidden className={cn('kryo-radius grid size-4 shrink-0 place-items-center border', on ? 'border-primary bg-primary text-primary-foreground' : 'border-border text-transparent')}>
             <Check className="size-2.5" />
           </span>
-          <Thumb art={game ? [...iconsFor(game), cover] : [cover]} blur={!!adultBlur(adult, showAdult)} />
+          <Thumb art={game ? [...iconsFor(game), cover] : [cover]} blur={!!adultBlur(adult, showAdult)} title={game?.title ?? title} />
           <span className="min-w-0 grow truncate">{game?.title ?? title}</span>
         </button>
       )
@@ -276,7 +288,7 @@ export function Sidebar({
           !game && !here && 'opacity-55 hover:opacity-100',
         )}
       >
-        <Thumb art={game ? [...iconsFor(game), cover] : [cover]} blur={!!adultBlur(adult, showAdult)} />
+        <Thumb art={game ? [...iconsFor(game), cover] : [cover]} blur={!!adultBlur(adult, showAdult)} title={game?.title ?? title} />
         <span className="min-w-0 grow truncate">{game?.title ?? title}</span>
         {!game ? <DownloadIcon className="size-3 shrink-0" aria-label="Not installed" /> : null}
       </button>
@@ -296,7 +308,7 @@ export function Sidebar({
           g.id === selectedId ? 'bg-secondary text-foreground' : 'text-muted-foreground hover:bg-secondary/60 hover:text-foreground',
         )}
       >
-        <Thumb art={iconsFor(g)} blur={!!adultBlur(g.nsfw, showAdult)} />
+        <Thumb art={iconsFor(g)} blur={!!adultBlur(g.nsfw, showAdult)} title={g.title} />
         <span className="min-w-0 grow truncate">{g.title}</span>
         <BranchTag branch={g.steamBranch} title={g.title} copy={copyLabel(g, games)} />
         {running.has(g.id) ? (
@@ -367,14 +379,14 @@ export function Sidebar({
     ) : null
 
   return (
-    <aside aria-label="Your games" className="flex min-h-0 w-72 shrink-0 flex-col border-r border-border bg-card/40">
+    <aside aria-label="Your games" className="k-sidebar flex min-h-0 w-72 shrink-0 flex-col border-r border-border bg-card/40">
       <div className="grid gap-2 p-3">
         <button
           type="button"
           aria-current={homeActive ? 'page' : undefined}
           onClick={onHome}
           className={cn(
-            'kryo-pill flex h-9 items-center gap-2 px-4 text-[11px] font-bold uppercase tracking-[0.2em] transition-colors',
+            'k-rail__item kryo-pill flex h-9 items-center gap-2 px-4 text-[11px] font-bold uppercase tracking-[0.2em] transition-colors',
             homeActive ? 'bg-primary text-primary-foreground' : 'border border-border text-muted-foreground hover:text-foreground',
           )}
         >
@@ -503,14 +515,40 @@ export function Sidebar({
                 type="button"
                 onClick={onDownloads}
                 {...gameContext(onDownloadContext ? (x, y) => onDownloadContext(d, x, y) : undefined)}
-                className="kryo-pill grid w-full gap-1 px-2 py-2 text-left text-xs text-muted-foreground transition-colors hover:bg-secondary/60 hover:text-foreground"
+                className={cn(
+                  'kryo-pill w-full gap-1 px-2 py-2 text-left text-xs text-muted-foreground transition-colors hover:bg-secondary/60 hover:text-foreground',
+                  design === 'shelf' ? 'flex items-center gap-2.5' : 'grid',
+                )}
               >
+                {design === 'shelf' ? (
+                  <>
+                    {/* Shelf: a small cover that thaws with the download, and the name arriving as its bar. */}
+                    <Art
+                      adult={d.meta.nsfw}
+                      src={capsulesFor(d.meta)[0]}
+                      fallback={capsulesFor(d.meta).slice(1)}
+                      title={d.meta.title}
+                      where="sidebar"
+                      small
+                      className="kryo-radius h-8 w-14 shrink-0 object-cover"
+                      thaw={progressOf(d)}
+                      thawing={isWorking(d)}
+                    />
+                    <span className="grid min-w-0 grow gap-0.5">
+                      <NameProgress name={d.meta.title} progress={progressOf(d)} moving={isWorking(d)} maxChars={20} className="overflow-hidden text-xs" />
+                      <span className="tabular-nums text-[11px]">{d.status === 'paused' ? 'Paused' : `${Math.round(progressOf(d) * 100)}%`}</span>
+                    </span>
+                  </>
+                ) : (
+                  <>
                 <span className="truncate">{d.meta.title}</span>
                 <span className="kryo-ascii-art flex justify-between text-[10px] tracking-normal">
                   {/* Drawn for the eye; a screen reader hears the figure beside it. */}
                   <span aria-hidden>{asciiTrack(progressOf(d), 18)}</span>
                   <span>{d.status === 'paused' ? 'paused' : `${Math.round(progressOf(d) * 100)}%`}</span>
                 </span>
+                  </>
+                )}
               </button>
             ))}
           </>
@@ -546,21 +584,38 @@ export function Sidebar({
         ) : null}
 
         {shelf === 'installed' && games.length > 0 && list.length === 0 && pending.length === 0 && shownLists.length === 0 ? (
-          <p className="px-2 py-3 text-xs text-muted-foreground">Nothing matches &quot;{query}&quot;.</p>
+          <div className="grid gap-1 px-2 py-3 text-xs text-muted-foreground">
+            <p>Nothing matches &quot;{query}&quot;.</p>
+            {/* Not in the Library: perhaps on kryo.to, else asked for (lib/game-help.ts). */}
+            <span className="flex flex-wrap gap-x-3 gap-y-1">
+              <button type="button" className="kryo-square text-foreground underline-offset-4 hover:underline" onClick={() => onWeb(`/catalog?q=${encodeURIComponent(query.trim())}`)}>
+                Search kryo.to
+              </button>
+              <button type="button" className="kryo-square text-foreground underline-offset-4 hover:underline" onClick={() => onWeb(requestPath(query))}>
+                Request a game
+              </button>
+            </span>
+          </div>
         ) : null}
       </div>
       {menu ? <ContextMenu x={menu.x} y={menu.y} items={collectionMenu(menu.collection, menu.missing)} onClose={() => setMenu(null)} /> : null}
       {bulkMenu && selecting && picks!.size ? <ContextMenu x={bulkMenu.x} y={bulkMenu.y} items={bulkItems} onClose={() => setBulkMenu(null)} /> : null}
     </aside>
   )
-}
+})
 
 /** A row's small square picture: the first of `art` that loads (lib/game-icon.ts). */
-function Thumb({ art, blur }: { art: (string | null | undefined)[]; blur: boolean }) {
+function Thumb({ art, blur, title }: { art: (string | null | undefined)[]; blur: boolean; title: string }) {
   const [failed, setFailed] = useState<string[]>([])
   const src = art.find((u): u is string => !!u && !failed.includes(u))
   const corners = { borderRadius: 'min(var(--kryo-radius), 6px)' }
-  if (!src) return <span className="size-6 shrink-0 bg-secondary" style={corners} />
+  // No picture at all: the game's initials in the box, never an empty grey square.
+  if (!src)
+    return (
+      <span aria-hidden className="flex size-6 shrink-0 flex-col overflow-hidden bg-secondary" style={corners}>
+        <FittedTitle title={title} className="p-0" />
+      </span>
+    )
   const fail = () => {
     reportArt(src, 'sidebar')
     setFailed((f) => [...f, src])

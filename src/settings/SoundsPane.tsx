@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { ChevronDown, FolderOpen, Play, RotateCcw, Upload } from '@/ui/pixel-icons'
-import { Button, Check, Section } from '@/ui'
+import { Button, Section } from '@/ui'
+import { SwitchList, SwitchRow } from '@/ui/Choice'
 import {
   BIG_PICTURE_SOUNDS,
   bigPictureSoundsOn,
@@ -24,7 +25,7 @@ import { pickPath } from '@/lib/pick'
 const AUDIO = ['wav', 'mp3', 'ogg', 'flac', 'm4a']
 
 /**
- * Settings > General, Sounds: the two switches (everyday sounds, off by default; Big
+ * Settings > Display & sound, Sounds: the two switches (everyday sounds, off by default; Big
  * Picture's, on), one volume for all of them, and every sound with a play
  * button, so a choice is made knowing what it sounds like. Any of them can be
  * a file of the player's own, kept in a folder of its own (custom_sounds.rs).
@@ -38,26 +39,29 @@ export function SoundsPane() {
 
   return (
     <>
-      <Section title="Sounds" hint="They only play while Kryoto Desktop is in front: behind other windows, your system's notification makes its own sound.">
-        <Check
+      {/* kryo.to's Behaviour rows (Appearance): one joined list of switches, each with its line. */}
+      <SwitchList label="Sounds" anchor="sounds">
+        <SwitchRow
           checked={on}
           onChange={(v) => {
             setOn(v)
             setSoundsOn(v)
             if (v) play('ready', { force: true })
           }}
-          label="Play sounds for downloads, notifications, achievements and messages"
+          label="Sounds in the app"
+          hint="Downloads, notifications, achievements and messages, while Kryoto Desktop is in front. Behind other windows your system's notification makes its own sound."
         />
-        <Check
+        <SwitchRow
           checked={bp}
           onChange={(v) => {
             setBp(v)
             setBigPictureSoundsOn(v)
             if (v) play('bpSelect', { force: true })
           }}
-          label="Play sounds in Big Picture"
+          label="Sounds in Big Picture"
+          hint="Moving, choosing and going back, on the TV screen."
         />
-      </Section>
+      </SwitchList>
       <Section title="Volume">
         <label className="flex items-center gap-4 text-xs text-muted-foreground">
           <input

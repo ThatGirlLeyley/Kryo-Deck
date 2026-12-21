@@ -1,18 +1,12 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
-import App from './App'
-import { PopupApp } from './popup/PopupApp'
-import { PetApp } from './pet/PetApp'
-import { TrayApp } from './tray/TrayApp'
-import { GlobalTooltip } from './ui/GlobalTooltip'
 import { installErrorLogging } from './lib/log'
 import { installWindowDrag } from './lib/window-drag'
-import { call } from './lib/bridge'
-import { isTauri } from './lib/window'
 import { installTextSizeKeys } from './lib/text-size'
-import { webglRenderer } from './lib/settings'
+import { LOOK_STORAGE, stampStoredLook } from './lib/settings'
+import { watchImageStates } from './lib/image-states'
 import './styles.css'
-import { PixelIconMotion } from '@/ui/pixel-icons-motion'
+import './styles/shelf.css'
 
 /** The menu view (menus.rs) loads this same page; its label says which it is. */
 function windowLabel(): string {
@@ -27,43 +21,59 @@ function windowLabel(): string {
 
 const label = windowLabel()
 document.documentElement.dataset.window = label
+// Design and Shelf's options before the first frame, as the last start showed
+// them (lib/settings.ts stampLook), in every window: the tray, the pet and Big
+// Picture never draw the Classic look for a moment. Windows that are not told
+// the look (the tray) follow the main window's copy as it changes.
+stampStoredLook()
+watchImageStates()
+if (label !== 'main' && label !== 'popup') {
+  window.addEventListener('storage', (e) => {
+    if (e.key && (Object.values(LOOK_STORAGE) as string[]).includes(e.key)) stampStoredLook()
+  })
+}
 // WebKitGTK (Linux) draws some effects on the CPU that WebView2 draws on the GPU;
 // styles.css trims those under `data-os='linux'`.
 if (/Linux/i.test(navigator.userAgent) && !/Android/i.test(navigator.userAgent)) document.documentElement.dataset.os = 'linux'
 installErrorLogging(label)
 installWindowDrag()
 // Keep custom app menus; never expose the browser's Back/Forward/Reload menu.
-document.addEventListener('contextmenu', e => e.preventDefault())
+document.addEventListener('contextmenu', (e) => e.preventDefault())
 // Ctrl + / Ctrl - / Ctrl 0 and Ctrl+wheel, wherever the keyboard is (the pet draws no words).
 if (label !== 'pet') installTextSizeKeys()
 
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    {label === 'popup' ? (
-      <PopupApp />
-    ) : label === 'pet' ? (
-      <PetApp />
-    ) : label === 'tray' ? (
-      <TrayApp />
-    ) : (
-      <>
-        <PixelIconMotion />
-        <App />
-        {/* Every `title` as Kryoto's own tooltip. */}
-        <GlobalTooltip />
-      </>
-    )}
-  </StrictMode>,
-)
+const root = createRoot(document.getElementById('root')!)
 
-// The first frame is on screen: tell the Linux build this start drew, so it
-// does not fall back to its compatible renderer next time (display_env.rs),
-// and which renderer WebGL got, so drawing on the CPU is said (report-A). The
-// app says whether to ask: on Linux, once per run (`display_webgl_ask`).
-if (label === 'main' && isTauri()) {
-  const drew = async () => {
-    const ask = await call<boolean>('display_webgl_ask').catch(() => false)
-    await call('display_rendered', ask ? webglRenderer() : {})
+async function mount() {
+  if (label === 'popup') {
+    const { PopupApp } = await import('./popup/PopupApp')
+    root.render(
+      <StrictMode>
+        <PopupApp />
+      </StrictMode>,
+    )
+  } else if (label === 'pet') {
+    const { PetApp } = await import('./pet/PetApp')
+    root.render(
+      <StrictMode>
+        <PetApp />
+      </StrictMode>,
+    )
+  } else if (label === 'tray') {
+    const { TrayApp } = await import('./tray/TrayApp')
+    root.render(
+      <StrictMode>
+        <TrayApp />
+      </StrictMode>,
+    )
+  } else {
+    const { MainApp } = await import('./MainApp')
+    root.render(
+      <StrictMode>
+        <MainApp />
+      </StrictMode>,
+    )
   }
-  requestAnimationFrame(() => requestAnimationFrame(() => void drew().catch(() => {})))
 }
+
+void mount()

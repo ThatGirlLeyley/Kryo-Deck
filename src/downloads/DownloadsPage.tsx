@@ -98,7 +98,7 @@ export function DownloadsPage({
         </Button>
       </div>
       {onDonate ? <Donate onDonate={onDonate} /> : null}
-      {whenDone.at ? <Countdown state={whenDone} onError={setListError} /> : null}
+      {whenDone.at ? <Countdown state={whenDone} title={list.find((d) => d.gameId && d.gameId === whenDone.gameId)?.meta.title} onError={setListError} /> : null}
       {current ? <Current d={current} open={openFor(current, onOpenGame, onOpenCatalog)} /> : null}
       {(queueGoing || whenDone.action) && !whenDone.at ? <WhenFinished state={whenDone} onError={setListError} /> : null}
       {waiting.length ? (
@@ -157,7 +157,7 @@ export function DownloadsPage({
 }
 
 /**
- * "When downloads finish": nothing, sleep or shut down (suggestion #81). For
+ * "When downloads finish": nothing, start the game, sleep or shut down (suggestion #81). For
  * this queue only: it applies once everything is done, and is never saved.
  */
 function WhenFinished({ state, onError }: { state: WhenDone; onError: (e: string | null) => void }) {
@@ -172,6 +172,7 @@ function WhenFinished({ state, onError }: { state: WhenDone; onError: (e: string
         value={state.action ?? 'nothing'}
         options={[
           { value: 'nothing', label: 'Do nothing' },
+          { value: 'start', label: 'Start the game' },
           { value: 'sleep', label: 'Sleep' },
           { value: 'shutdown', label: 'Shut down' },
         ]}
@@ -184,20 +185,20 @@ function WhenFinished({ state, onError }: { state: WhenDone; onError: (e: string
   )
 }
 
-/** The minute between the last download finishing and the PC going: Cancel is right here. */
-function Countdown({ state, onError }: { state: WhenDone; onError: (e: string | null) => void }) {
+/** Between the last download finishing and what was picked happening: Cancel is right here. */
+function Countdown({ state, title, onError }: { state: WhenDone; title?: string; onError: (e: string | null) => void }) {
   const [now, setNow] = useState(() => Date.now() / 1000)
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now() / 1000), 1000)
     return () => clearInterval(t)
   }, [])
   const left = Math.max(0, Math.ceil((state.at ?? 0) - now))
-  const Icon = state.action === 'sleep' ? Moon : Power
+  const Icon = state.action === 'start' ? Play : state.action === 'sleep' ? Moon : Power
   return (
     <section role="alert" className="kryo-radius flex items-center gap-4 border border-warning/50 bg-warning/10 px-4 py-3">
-      <Icon className="size-5 shrink-0 text-warning" aria-hidden />
+      <Icon className="size-6 shrink-0 text-warning" aria-hidden />
       <p className="grow text-xs leading-relaxed text-foreground">
-        Downloads finished. {state.action === 'sleep' ? 'Going to sleep' : 'Shutting down'} in {left} s.
+        Downloads finished. {state.action === 'start' ? `Starting ${title ?? 'the game'}` : state.action === 'sleep' ? 'Going to sleep' : 'Shutting down'} in {left} s.
       </p>
       <Button
         size="sm"
@@ -234,7 +235,7 @@ function Donate({ onDonate }: { onDonate: () => void }) {
   }, [])
   return (
     <section className="kryo-radius flex items-center gap-4 border border-border bg-card px-4 py-3">
-      <HeartHandshake className="size-5 shrink-0 text-muted-foreground" aria-hidden />
+      <HeartHandshake className="size-6 shrink-0 text-muted-foreground" aria-hidden />
       <p className="grow text-xs leading-relaxed text-muted-foreground">
         {fact}
       </p>
@@ -469,6 +470,9 @@ function StatusGlyph({ d, className }: { d: Dl; className?: string }) {
   return <Matrix state={GLYPH[d.status] ?? 'busy'} className={`${tone} ${className ?? ''}`} />
 }
 
+/** The states in which a download is moving, so its frozen cover moves too. */
+const WORKING = new Set<Dl['status']>(['resolving', 'downloading', 'verifying', 'extracting'])
+
 /** Where a download's banner leads: the installed game, else its page from kryo.to (suggestion #73). */
 function openFor(d: Dl, onOpenGame: (id: string) => void, onOpenCatalog: (slug: string) => void): (() => void) | null {
   if (d.gameId) return () => onOpenGame(d.gameId!)
@@ -478,7 +482,21 @@ function openFor(d: Dl, onOpenGame: (id: string) => void, onOpenCatalog: (slug: 
 
 /** The download's banner; a button to its game when there is one to open. */
 function Banner({ d, open }: { d: Dl; open: (() => void) | null }) {
-  const art = <Art adult={d.meta.nsfw} src={capsulesFor(d.meta)[0]} fallback={capsulesFor(d.meta).slice(1)} title={d.meta.title} where="downloads" className="kryo-radius aspect-[460/215] w-full object-cover" />
+  // Frozen until the game is in: Permafrost's ice thaws with the real progress,
+  // moving while the download works and still while it waits or is paused.
+  const frozen = d.status !== 'installed' && d.status !== 'canceled'
+  const art = (
+    <Art
+      adult={d.meta.nsfw}
+      src={capsulesFor(d.meta)[0]}
+      fallback={capsulesFor(d.meta).slice(1)}
+      title={d.meta.title}
+      where="downloads"
+      className="kryo-radius aspect-[460/215] w-full object-cover"
+      thaw={frozen ? progressOf(d) : undefined}
+      thawing={WORKING.has(d.status)}
+    />
+  )
   if (!open) return art
   return (
     <button type="button" onClick={open} aria-label={`Open ${d.meta.title}`} title={`Open ${d.meta.title}`} className="kryo-radius block w-full transition-opacity hover:opacity-85">
@@ -518,9 +536,10 @@ function Current({ d, open }: { d: Dl; open: (() => void) | null }) {
               <BranchTag branch={d.meta.steamBranch} title={d.meta.title} />
             </h2>
           </div>
-          {!extracting ? (
+          {/* An add-on goes over the game's own files, so once it is applying it is left to finish. */}
+          {!(d.addon && d.status === 'extracting') ? (
             <div className="flex gap-2">
-              <Button size="sm" disabled={Boolean(pending)} onClick={() => run('pause', () => api.pause(d.id))}>
+              <Button size="sm" title={d.status === 'extracting' ? 'What is downloaded is kept. Installing may start over when you resume.' : undefined} disabled={Boolean(pending)} onClick={() => run('pause', () => api.pause(d.id))}>
                 {pending === 'pause' ? <Busy className="size-3" /> : <Pause className="size-3" />}
                 {pending === 'pause' ? 'Pausing' : 'Pause'}
               </Button>

@@ -525,6 +525,15 @@ export type CatalogGame = {
   version: string | null
   short: string | null
   developer: string | null
+  /** From the same answer, for the game page's byline and figures (absent: kryo.to did not say). */
+  year?: number | null
+  genres?: string[]
+  /** kryo.to's rating out of 100. */
+  rating?: number | null
+  /** The size as kryo.to lists it ("12 GB"). */
+  size?: string | null
+  views?: number | null
+  downloads?: number | null
   nsfw: boolean
   /** VR only, VR as well as flat, or neither (null). */
   vr: VrKind | null
@@ -566,7 +575,17 @@ async function catalogGone(slug: string, gone?: boolean): Promise<boolean> {
  */
 export async function fetchGameApi(slug: string, rest: '' | '/downloads' | '/compatibility' | '/writeups' = ''): Promise<Response | null> {
   if (await catalogGone(slug)) return null
-  const res = await fetch(await catalogApiUrl(`/api/games/${encodeURIComponent(slug)}${rest}`))
+  // `/downloads` through the app (src-tauri phone.rs `catalog_downloads`):
+  // signed in, it goes with the account's session, which kryo.to's API gate
+  // counts against the account; the page never holds that session.
+  // An app without the command (Kryoto Mobile shares this file) fetches as before.
+  const viaApp =
+    rest === '/downloads' && isTauri()
+      ? await call<[number, string]>('catalog_downloads', { slug })
+          .then(([status, body]) => new Response(status === 204 || status === 304 ? null : body, { status, headers: { 'content-type': 'application/json' } }))
+          .catch(() => null)
+      : null
+  const res = viaApp ?? (await fetch(await catalogApiUrl(`/api/games/${encodeURIComponent(slug)}${rest}`)))
   if ((rest === '' || rest === '/downloads') && (res.status === 404 || res.status === 410)) {
     void catalogGone(slug, true)
     return null
@@ -595,6 +614,8 @@ export async function fetchCatalogGame(slug: string, { ask = false }: { ask?: bo
   const { game, art } = answer
   const artUrl = (k: string) => (typeof art?.[k] === 'string' && (art[k] as string).trim() ? (art[k] as string).trim() : null)
   const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : null)
+  // A figure kryo.to has: 0 is how it says "none".
+  const count = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : null)
   const available = (game.game_launch_options as { available?: LaunchEntry[] } | null)?.available
   // A Steam branch listed as its own game carries a suffix (GoreBox's
   // "2027330x"); Steam's art is under the number alone.
@@ -619,6 +640,12 @@ export async function fetchCatalogGame(slug: string, { ask = false }: { ask?: bo
     version: str(game.version),
     short: str(game.short),
     developer: str(game.developer),
+    year: count(game.year),
+    genres: Array.isArray(game.genres) ? (game.genres as unknown[]).filter((g): g is string => typeof g === 'string' && !!g.trim()).slice(0, 4) : [],
+    rating: count(game.rating),
+    size: str(game.size),
+    views: count(game.view_count),
+    downloads: count(game.download_count),
     nsfw: game.nsfw === true,
     vr: vrKind(game.vr),
     // kryo.to puts `hypervisor` and `autofix` beside `game`, not in it.

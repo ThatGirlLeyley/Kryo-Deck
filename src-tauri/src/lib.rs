@@ -33,6 +33,7 @@ mod discord_web;
 mod signin_handoff;
 mod keyring_memory;
 mod update_mirror;
+mod update_target;
 mod steam_art;
 mod launch;
 mod proton_script;
@@ -68,12 +69,16 @@ mod resolvers;
 mod runtimes;
 mod safe_delete;
 mod saves;
+mod screenshots;
 mod settings;
 mod shortcuts;
 mod storage;
 mod system;
 mod text_size;
 mod vr;
+mod window_place;
+mod companion;
+mod overlay_sys;
 
 use serde::{Deserialize, Serialize};
 use tauri::plugin::Builder as PluginBuilder;
@@ -143,6 +148,12 @@ struct Account {
     /// Cloud saves are rolled out to this account (flag `cloud_saves`).
     #[serde(default)]
     cloud_saves: bool,
+    /// Kryoto in other languages is rolled out to this account (flag `languages`).
+    #[serde(default)]
+    languages: bool,
+    /// Playing now, Played and Find players are on for this account (flag `looking_to_play`).
+    #[serde(default)]
+    looking: bool,
     /// Remote is on for this account (kryo.to lib/remote-consent.ts, remote.rs).
     /// Missing (an older kryo.to) is off.
     #[serde(default)]
@@ -203,6 +214,10 @@ struct BrowserReport {
     /// health.rs asks (`code` 0: no answer at all).
     #[serde(default)]
     health: Option<PageHealth>,
+    /// The look options (`design`, `textSize`, ...) a save to the account
+    /// refused (`store_set_look`): the shell takes them back and says so.
+    #[serde(default)]
+    look_failed: Option<Vec<String>>,
     /// `{ version, date }` from kryo.to's `/api/changelog/latest`.
     #[serde(default)]
     news: Option<serde_json::Value>,
@@ -426,6 +441,9 @@ const KRYOTO_ANSWER_WAIT: std::time::Duration = std::time::Duration::from_secs(8
 struct StoreUnreached {
     url: String,
     reason: String,
+    /// The developer endpoint on this PC did not answer: its server is not
+    /// running, which no network, VPN or DNS explains.
+    local: bool,
 }
 
 /// After a finished load at kryo.to's address: did kryo.to's own page say so?
@@ -443,7 +461,11 @@ fn watch_store_is_kryoto<R: Runtime>(view: tauri::Webview<R>, load: u64, url: St
             return;
         }
         let health = health::health_get();
-        let reason = if health.as_ref().is_some_and(|h| h.blocked) {
+        let endpoint = settings::catalog_endpoint(&settings::load(view.app_handle()));
+        let local = net::loopback_url(&endpoint);
+        let reason = if local {
+            format!("Nothing answered at {}. Start that server, or clear the kryo.to endpoint in Settings > Troubleshooting.", endpoint.trim_end_matches('/'))
+        } else if health.as_ref().is_some_and(|h| h.blocked) {
             "This network blocks kryo.to".to_string()
         } else {
             "kryo.to did not load: something on the way answered in its place".to_string()
@@ -453,7 +475,7 @@ fn watch_store_is_kryoto<R: Runtime>(view: tauri::Webview<R>, load: u64, url: St
             &format!("the Store's page at {url} is not Kryoto's (no answer from its script); health: {:?}", health.map(|h| (h.state, h.blocked))),
         );
         health::health_poke();
-        let _ = view.app_handle().emit_to("main", "store-unreached", StoreUnreached { url, reason });
+        let _ = view.app_handle().emit_to("main", "store-unreached", StoreUnreached { url, reason, local });
     });
 }
 
@@ -559,16 +581,94 @@ fn disable_browser_menu(view: &tauri::Webview) {
 /// with Still backgrounds on (`display_env::still_now`), which only kryo.to's
 /// pages take.
 fn store_script(kryo: bool, still: bool) -> String {
-    BROWSER_STATE_SCRIPT
+    let script = BROWSER_STATE_SCRIPT
+        .replace("__BEHIND__", if kryo && STORE_BEHIND.load(std::sync::atomic::Ordering::SeqCst) { "true" } else { "false" })
         .replace("__KRYO__", if kryo { "true" } else { "false" })
         .replace("__STILL_WALL__", if cfg!(target_os = "linux") { "true" } else { "false" })
-        .replace("__STILL__", if still && kryo { "true" } else { "false" })
+        .replace("__STILL__", if still && kryo { "true" } else { "false" });
+    // The sign-in box's wall, for every kryo.to page it loads (`store_wall`).
+    match (kryo, store_wall_message()) {
+        (true, Some(message)) => format!("{script}\n{}", wall_post(&message)),
+        _ => script,
+    }
+}
+
+/// What the sign-in box last asked kryo.to's page to draw behind it, as JSON
+/// (`store_wall`); None when the page draws its own wall.
+static STORE_WALL: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+fn store_wall_message() -> Option<String> {
+    STORE_WALL.lock().ok().and_then(|m| m.clone())
+}
+
+/// The page script that hands kryo.to's page a wall message, posted to itself
+/// as the page expects (it takes only messages from its own window).
+fn wall_post(message: &str) -> String {
+    format!("try {{ window.postMessage({message}, location.origin); }} catch (_) {{}}")
+}
+
+/// Checked and written out again before it goes into a page: only a
+/// `kryo-wall` object, and only as JSON, never as code.
+fn wall_message(message: &serde_json::Value) -> Option<String> {
+    let object = message.as_object()?;
+    (object.get("type")?.as_str()? == "kryo-wall").then(|| message.to_string())
+}
+
+/// Linux's sign-in box: the Store view cannot be see-through there, so
+/// kryo.to's page draws the shell's wall itself from what the box sends
+/// ("## Wall sync (site)" in the design hand-off's CONTRACT.md, route 2).
+/// Posted to the page now and again on each kryo.to page load until a
+/// `{ mode: 'site' }` message (posted too) or null puts the page's own back.
+#[tauri::command]
+fn store_wall(app: tauri::AppHandle, message: Option<serde_json::Value>) -> Result<(), String> {
+    let json = match &message {
+        Some(m) => Some(wall_message(m).ok_or("not a kryo-wall message")?),
+        None => None,
+    };
+    let keep = json.clone().filter(|_| message.as_ref().and_then(|m| m.get("mode")).and_then(|m| m.as_str()) == Some("sync"));
+    if let Ok(mut wall) = STORE_WALL.lock() {
+        *wall = keep;
+    }
+    if let (Some(json), Some(view)) = (json, app.get_webview(STORE)) {
+        if system::view_url(&view).is_some_and(|url| is_kryoto(&url, view.app_handle())) {
+            let _ = view.eval(wall_post(&json));
+        }
+    }
+    Ok(())
 }
 
 /// Still backgrounds for the Store's pages now. Off Linux it is always off,
 /// so the settings are not read on every page load there.
 fn store_still_now<R: Runtime>(app: &tauri::AppHandle<R>) -> bool {
     cfg!(target_os = "linux") && display_env::still_now(settings::load(app).still_backgrounds)
+}
+
+/// The shell draws its own wall of covers behind the Store's page (the
+/// sign-in box, `store_behind`): the page is told so and drops its own.
+static STORE_BEHIND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether a web view can be see-through over the shell here. Not on Linux:
+/// WebKitGTK 2.54 draws dark pixels in a see-through view as clear (KB-0006),
+/// so the Store stays opaque there and the page keeps its own wall.
+const STORE_CAN_SEE_THROUGH: bool = !cfg!(target_os = "linux");
+
+/// The sign-in box (Boot.tsx `SignInPanel`): with `on`, the Store's view is
+/// see-through and kryo.to's page is told the shell's wall is behind it
+/// (`<html data-desktop-behind>` and `window.__kryoDesktopBehind`), so the
+/// page draws its own dimming and form but not its own wall, and the covers
+/// in the box are the shell's, lined up with the ones around it. Answers
+/// whether the view is see-through; off it, nothing changes and the page
+/// keeps its wall (Linux). Stays on across the page's own steps (sign up,
+/// verify) until the box closes.
+#[tauri::command]
+fn store_behind(app: tauri::AppHandle, on: bool) -> bool {
+    let on = on && STORE_CAN_SEE_THROUGH;
+    STORE_BEHIND.store(on, std::sync::atomic::Ordering::SeqCst);
+    if let Some(view) = app.get_webview(STORE) {
+        let _ = view.set_background_color(if on { Some(tauri::window::Color(0, 0, 0, 0)) } else { None });
+        let _ = view.eval(format!("window.__kryoBehind && window.__kryoBehind({on})"));
+    }
+    on
 }
 
 /// Still backgrounds changed in Settings: the open Store page follows at once.
@@ -582,6 +682,17 @@ pub(crate) fn store_still<R: Runtime>(app: &tauri::AppHandle<R>, choice: Option<
 const BROWSER_STATE_SCRIPT: &str = r#"
 (() => {
   if (window.__kryoDesktop) return;
+  // The shell's wall is behind this page (`store_behind`): kryo.to's pages
+  // leave theirs out and their background clear (design-handoff CONTRACT.md,
+  // Wall sync). The attribute waits for <html> when the script runs first.
+  window.__kryoBehind = (on) => {
+    window.__kryoDesktopBehind = !!on && __KRYO__;
+    const mark = () => document.documentElement && document.documentElement.toggleAttribute('data-desktop-behind', window.__kryoDesktopBehind);
+    if (document.documentElement) mark();
+    else new MutationObserver((_, o) => { if (document.documentElement) { o.disconnect(); mark(); } }).observe(document, { childList: true });
+    try { window.dispatchEvent(new CustomEvent('kryo:desktop-behind', { detail: window.__kryoDesktopBehind })); } catch (_) {}
+  };
+  window.__kryoBehind(__BEHIND__);
   window.__kryoDesktop = true;
   const KRYO = __KRYO__;
   // Linux: kryo.to's home page drifts a wall of covers behind the search
@@ -589,10 +700,14 @@ const BROWSER_STATE_SCRIPT: &str = r#"
   // frame: measured on Fedora 44's WebKitGTK 2.54, the page ran at 8 fps with
   // it moving and 62 fps with it still, and players filmed 20 fps on real GPUs
   // (KB-0012). Here it holds still, as it does under reduced motion.
+  // Not the sign-in pages' wall (`.kryo-auth-page`), which the shell's own
+  // moving wall stands around: held there only with Still backgrounds on.
   if (KRYO && __STILL_WALL__) {
     try {
       const still = document.createElement('style');
-      still.textContent = '.kryo-landing-track{animation:none!important}';
+      still.textContent = __STILL__
+        ? '.kryo-landing-track{animation:none!important}'
+        : '.kryo-landing-track:not(.kryo-auth-page .kryo-landing-track){animation:none!important}';
       (document.head || document.documentElement).appendChild(still);
     } catch (_) {}
   }
@@ -728,8 +843,60 @@ const BROWSER_STATE_SCRIPT: &str = r#"
       font: root.dataset.font || 'teletext',
       motion: root.dataset.motion || 'full',
       icons: root.dataset.icons === 'classic' ? 'classic' : 'pixel',
-      season: root.dataset.season || null
+      season: root.dataset.season || null,
+      // Kryoto's language on the site (the account's choice): the app follows it (src/i18n).
+      language: root.lang || null,
+      // The language the page keeps as this app's own (`store_set_language`): a
+      // code, 'page' once one was picked on the page itself, or null.
+      languageApp: root.dataset.langApp || null,
+      // Design and Shelf's options (kryo.to lib/design.ts, lib/look.ts): only
+      // from a site that has them, which always stamps data-design. The other
+      // attributes are absent at their defaults.
+      design: shelfSite() ? (root.dataset.design === 'classic' ? 'classic' : 'shelf') : null,
+      textSize: shelfSite() ? (root.dataset.textSize || '100') : null,
+      density: shelfSite() ? (root.dataset.density || 'comfortable') : null,
+      contrast: shelfSite() ? (root.dataset.contrast || 'standard') : null,
+      transparency: shelfSite() ? (root.dataset.transparency || 'glass') : null
     } });
+  };
+  const shelfSite = () => !!document.documentElement.dataset.design;
+  // Kryoto Desktop's own Design and look options (Settings > Display & sound),
+  // passed to the site as the site itself keeps them (kryo.to lib/look.ts):
+  // the attribute and the device's copy at once, then the account. Defaults
+  // are kept as no attribute. A save the account refuses is said back
+  // (`lookFailed`), except a site too old to know them (400), and the page
+  // goes back to what it showed, or it would report the refused value as the
+  // account's and Desktop could not roll back.
+  const LOOK_KEYS = { design: ['design', 'kryo-design', null], textSize: ['textSize', 'kryo-text-size', 100], density: ['density', 'kryo-density', 'comfortable'], contrast: ['contrast', 'kryo-contrast', 'standard'], transparency: ['transparency', 'kryo-transparency', 'glass'] };
+  const putLook = (k, v) => {
+    const spec = LOOK_KEYS[k];
+    const root = document.documentElement;
+    try {
+      if (v !== null && (k === 'design' || v !== spec[2])) { root.dataset[spec[0]] = String(v); localStorage.setItem(spec[1], String(v)); }
+      else { delete root.dataset[spec[0]]; localStorage.removeItem(spec[1]); }
+    } catch (_) {}
+  };
+  window.__kryoDesktopSetLook = (patch) => {
+    if (!KRYO || !patch) return;
+    const root = document.documentElement;
+    const was = {};
+    const now = {};
+    for (const k of Object.keys(patch)) {
+      const spec = LOOK_KEYS[k];
+      if (!spec) continue;
+      was[k] = root.dataset[spec[0]] ?? null;
+      putLook(k, patch[k]);
+      now[k] = root.dataset[spec[0]];
+    }
+    if (me === null) return;
+    fetch('/api/account/appearance', { method: 'PATCH', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch) })
+      .then((r) => { if (!r.ok && r.status !== 401 && r.status !== 400) throw new Error(String(r.status)); })
+      .catch(() => {
+        // Only what nothing else has changed since.
+        for (const k of Object.keys(was)) if (root.dataset[LOOK_KEYS[k][0]] === now[k]) putLook(k, was[k]);
+        reportAppearance();
+        send({ lookFailed: Object.keys(patch) });
+      });
   };
   const who = (full) => {
     if (!KRYO) return;
@@ -762,6 +929,8 @@ const BROWSER_STATE_SCRIPT: &str = r#"
           voice: !!(u.features && u.features.voice),
           controller: !!(u.features && u.features.controller),
           cloudSaves: !!(u.features && u.features.cloud_saves),
+          languages: !!(u.features && u.features.languages),
+          looking: !!(u.features && u.features.looking_to_play),
           remote: !!(u.remote && u.remote.enabled === true),
           remoteDecided: !!(u.remote && u.remote.decided === true),
           kryos: coins,
@@ -772,7 +941,13 @@ const BROWSER_STATE_SCRIPT: &str = r#"
             typeface: u.appearanceTypeface || null,
             nsfwBlur: u.appearanceNsfwBlur !== false,
             nsfwHide: u.appearanceNsfwHide === true,
-            motion: u.appearanceMotion || null
+            motion: u.appearanceMotion || null,
+            // Null: never chosen on the account (kryo.to CONTRACT.md).
+            design: u.appearanceDesign === 'classic' || u.appearanceDesign === 'shelf' ? u.appearanceDesign : null,
+            textSize: [90, 100, 112, 125].indexOf(u.appearanceTextSize) >= 0 ? u.appearanceTextSize : null,
+            density: u.appearanceDensity === 'compact' || u.appearanceDensity === 'comfortable' ? u.appearanceDensity : null,
+            contrast: u.appearanceContrast === 'more' || u.appearanceContrast === 'standard' ? u.appearanceContrast : null,
+            transparency: u.appearanceTransparency === 'solid' || u.appearanceTransparency === 'glass' ? u.appearanceTransparency : null
           }
         } : null;
         if (changed || full || JSON.stringify(nextAccount) !== JSON.stringify(account)) {
@@ -828,9 +1003,18 @@ const BROWSER_STATE_SCRIPT: &str = r#"
   // Signing in or out happens on a page: look again once a new one settles.
   let whoTimer = 0;
   const soon = () => { clearTimeout(whoTimer); whoTimer = setTimeout(() => who(false), 800); };
+  // Kryoto Desktop's own language (Settings > Language, when it is not "Follow
+  // kryo.to"), or null to follow the account again: the page keeps it for this
+  // PC and is drawn in it (kryo.to lib/i18n/choice.ts). Left on the window for
+  // a page that is not listening yet.
+  window.__kryoDesktopSetLanguage = (code) => {
+    if (!KRYO) return;
+    window.__kryoDesktopLanguage = code;
+    try { window.dispatchEvent(new CustomEvent('kryo:desktop-language', { detail: code })); } catch (_) {}
+  };
   window.__kryoDesktopRefresh = () => who(true);
   if (KRYO) new MutationObserver(reportAppearance).observe(document.documentElement, {
-    attributes: true, attributeFilter: ['class', 'data-palette', 'data-radius', 'data-font', 'data-motion', 'data-season', 'data-icons']
+    attributes: true, attributeFilter: ['class', 'lang', 'data-lang-app', 'data-palette', 'data-radius', 'data-font', 'data-motion', 'data-season', 'data-icons', 'data-design', 'data-text-size', 'data-density', 'data-contrast', 'data-transparency']
   });
   // Kryoto Desktop from the website (kryo.to lib/desktop-remote.ts, remote.rs):
   // take what was queued there, hand it to the downloader, and report the
@@ -838,6 +1022,9 @@ const BROWSER_STATE_SCRIPT: &str = r#"
   let remoteBusy = false;
   let lastReport = '';
   let lastReportAt = 0;
+  // The library kryo.to said it keeps, as it was sent: the same one is not sent
+  // again with every step of a download. Stays empty with a kryo.to that does not say so.
+  let gamesKept = '';
   // kryo.to says how soon to ask again (`next` on take): every beat while
   // somebody is looking at this PC from kryo.to or a phone, every 20 s or so
   // otherwise. Asking every 3 s from every PC all day was the busiest load on
@@ -851,6 +1038,7 @@ const BROWSER_STATE_SCRIPT: &str = r#"
   const remoteOff = () => {
     remoteOn = false;
     lastReport = '';
+    gamesKept = '';
     nextTakeAt = 0;
     invoke('remote_consent_off').catch(() => {});
     soon();
@@ -868,6 +1056,7 @@ const BROWSER_STATE_SCRIPT: &str = r#"
       const next = taken && typeof taken.next === 'number' && taken.next > 0 ? Math.min(taken.next, 60000) : 0;
       watched = !next || next <= 5000;
       nextTakeAt = next ? Date.now() + next - 500 : 0;
+      if (next > 3500) invoke('remote_phone_seen', { nextMs: next }).catch(() => {});
       let now = snap;
       if (taken && Array.isArray(taken.commands) && taken.commands.length) {
         // Still on? Asked right before anything is carried out, so a command
@@ -888,7 +1077,10 @@ const BROWSER_STATE_SCRIPT: &str = r#"
       if ((body !== lastReport && watched) || Date.now() - lastReportAt > 30000) {
         lastReport = body;
         lastReportAt = Date.now();
-        const answer = await post('/api/desktop/remote/report', now).catch(() => null);
+        const games = JSON.stringify(now.games || []);
+        // Without `games`: kryo.to keeps the ones it has.
+        const answer = await post('/api/desktop/remote/report', games === gamesKept ? Object.assign({}, now, { games: undefined }) : now).catch(() => null);
+        gamesKept = answer && answer.gamesKept === true ? games : '';
         if (answer && answer.remote === false) return remoteOff();
         // A phone connected through kryo.to, for Settings > Phone (phone.rs).
         if (answer && 'phoneSeenAt' in answer) invoke('remote_phone_seen', { seenAt: answer.phoneSeenAt ? Date.parse(answer.phoneSeenAt) : null }).catch(() => {});
@@ -1045,17 +1237,19 @@ const BROWSER_STATE_SCRIPT: &str = r#"
     closeMenuUi();
     const c = p.colors || {};
     const r = c.radius || '16px';
+    const ir = c.itemRadius || r;
+    const hover = c.hover || c.primary, hoverFg = c.hoverForeground || c.primaryForeground;
     const style = document.createElement('style');
     const rules = [
       ['', 'position:fixed;left:0;top:0;width:0;height:0;z-index:2147483647'],
       [' *:not(svg):not(svg *):not(style)', 'all:unset;box-sizing:border-box'],
-      [' .panel', `position:fixed;display:block;min-width:max(208px,${p.minWidth || 0}px);max-width:min(420px,calc(100vw - 12px));max-height:calc(100vh - 12px);padding:4px 0;overflow:hidden auto;scrollbar-width:thin;
+      [' .panel', `position:fixed;display:block;min-width:max(208px,${p.minWidth || 0}px);max-width:min(420px,calc(100vw - 12px));max-height:calc(100vh - 12px);padding:${c.pad || '4px 0'};overflow:hidden auto;scrollbar-width:thin;
         background:${c.popover};color:${c.foreground};border:1px solid ${c.border};border-radius:${r};
-        box-shadow:0 25px 50px -12px rgba(0,0,0,.6);font:12px/16px ${c.font || 'system-ui,sans-serif'};
+        box-shadow:${c.shadow || '0 25px 50px -12px rgba(0,0,0,.6)'};font:12px/16px ${c.font || 'system-ui,sans-serif'};
         animation:__kryo-pop .18s cubic-bezier(.2,.8,.2,1) both;user-select:none`],
       [' .item', `display:flex;align-items:center;gap:8px;width:100%;padding:6px 12px;cursor:pointer;
-        border-radius:${r};transition:color .12s,background-color .12s`],
-      [' .item:hover, #__kryo-menu .item:focus', `background:${c.primary};color:${c.primaryForeground}`],
+        border-radius:${ir};transition:color .12s,background-color .12s`],
+      [' .item:hover, #__kryo-menu .item:focus', `background:${hover};color:${hoverFg}`],
       [' .item.danger', `color:${c.destructive}`],
       [' .item.danger:hover, #__kryo-menu .item.danger:focus', `background:${c.destructive};color:${c.destructiveForeground}`],
       [' .item[disabled]', 'opacity:.4;pointer-events:none'],
@@ -1567,6 +1761,101 @@ fn store_library_changed(app: tauri::AppHandle, webview: tauri::Webview) {
     }
 }
 
+/// The look options kryo.to keeps on the account and Desktop passes on (`store_set_look`).
+const LOOK_FIELDS: [&str; 5] = ["design", "textSize", "density", "contrast", "transparency"];
+
+/// Design and Shelf's look options, chosen in the shell.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LookPatch {
+    design: Option<String>,
+    text_size: Option<u32>,
+    density: Option<String>,
+    contrast: Option<String>,
+    transparency: Option<String>,
+}
+
+/// Only the values kryo.to accepts (its CONTRACT.md), as the JSON its
+/// `PATCH /api/account/appearance` takes. Anything else is refused whole.
+fn look_patch_json(patch: LookPatch) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    let mut out = serde_json::Map::new();
+    let mut text = |key: &str, value: Option<String>, allowed: [&str; 2]| -> Result<(), String> {
+        if let Some(v) = value {
+            if !allowed.contains(&v.as_str()) {
+                return Err(format!("Unknown {key}."));
+            }
+            out.insert(key.into(), v.into());
+        }
+        Ok(())
+    };
+    text("design", patch.design, ["shelf", "classic"])?;
+    text("density", patch.density, ["comfortable", "compact"])?;
+    text("contrast", patch.contrast, ["standard", "more"])?;
+    text("transparency", patch.transparency, ["glass", "solid"])?;
+    if let Some(size) = patch.text_size {
+        if !matches!(size, 90 | 100 | 112 | 125) {
+            return Err("Unknown text size.".into());
+        }
+        out.insert("textSize".into(), size.into());
+    }
+    Ok(out)
+}
+
+/// Kryoto's language as picked in the shell for this PC (Settings > Language,
+/// when it is not "Follow kryo.to"), told to kryo.to in the Store so its pages
+/// are drawn in the language the app is in; `None` when the app follows the
+/// account again. The page keeps it and says so with its look (`languageApp`).
+/// False when the Store is not on kryo.to just now (the shell tries again).
+#[tauri::command]
+fn store_set_language(app: tauri::AppHandle, webview: tauri::Webview, language: Option<String>) -> Result<bool, String> {
+    if webview.label() != "main" {
+        return Err("Not allowed here.".into());
+    }
+    let code = store_language_json(language.as_deref())?;
+    let view = store(&app)?;
+    let url = view.url().map_err(|e| e.to_string())?;
+    if !is_kryoto(&url, &app) {
+        return Ok(false);
+    }
+    view.eval(format!("window.__kryoDesktopSetLanguage&&window.__kryoDesktopSetLanguage({code})")).map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+/// A language code as JavaScript (`"pt-BR"`), or `null`. Only what a code is
+/// made of: letters, digits and hyphens.
+fn store_language_json(language: Option<&str>) -> Result<String, String> {
+    match language {
+        None => Ok("null".into()),
+        Some(code) if !code.is_empty() && code.len() <= 16 && code.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') => Ok(format!("\"{code}\"")),
+        Some(_) => Err("Unknown language.".into()),
+    }
+}
+
+/// Design and the look options chosen in the shell, told to kryo.to in the
+/// Store: the page applies them and keeps them as it keeps its own (a guest's
+/// on this PC), and saves them to the signed-in account, so the site and every
+/// other app follow. The page then reports its look back as usual
+/// (`catalog-appearance`), or `store-look-failed` when the account refused.
+/// False when the Store is not on kryo.to just now (the shell tries again).
+#[tauri::command]
+fn store_set_look(app: tauri::AppHandle, webview: tauri::Webview, patch: LookPatch) -> Result<bool, String> {
+    if webview.label() != "main" {
+        return Err("Not allowed here.".into());
+    }
+    let json = look_patch_json(patch)?;
+    if json.is_empty() {
+        return Ok(true);
+    }
+    let view = store(&app)?;
+    let url = view.url().map_err(|e| e.to_string())?;
+    if !is_kryoto(&url, &app) {
+        return Ok(false);
+    }
+    view.eval(format!("window.__kryoDesktopSetLook&&window.__kryoDesktopSetLook({})", serde_json::Value::Object(json)))
+        .map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
 /// Kryoto path shortcut (menus, tabs). Path-only, same origin.
 #[tauri::command]
 fn navigate_catalog(app: tauri::AppHandle, path: String) -> Result<(), String> {
@@ -1631,6 +1920,12 @@ fn take_catalog_report(app: &tauri::AppHandle, state: BrowserReport) -> Result<(
         }
         if let Some(appearance) = state.appearance.filter(|v| matches!(v["theme"].as_str(), Some("light" | "dark"))) {
             let _ = app.emit_to("main", "catalog-appearance", appearance);
+        }
+        if let Some(keys) = state.look_failed {
+            let keys: Vec<String> = keys.into_iter().filter(|k| LOOK_FIELDS.contains(&k.as_str())).collect();
+            if !keys.is_empty() {
+                let _ = app.emit_to("main", "store-look-failed", keys);
+            }
         }
         if let Some(account) = state.account {
             logging::set_account(account.as_ref().map(|a| a.username.clone()));
@@ -1962,6 +2257,9 @@ fn friend_route_allowed(method: &str, path: &str) -> bool {
         ("POST" | "DELETE", ["", "api", "blocks", n]) | ("POST" | "DELETE", ["", "api", "mutes", n]) => id(n),
         // The emoji you pick most, so the picker's "Frequently used" row follows the account.
         ("GET" | "PUT", ["", "api", "account", "emoji-usage"]) => true,
+        // The account's own profile pet, read only: the desktop pet wears the
+        // sponsor's gold when that one does (App.tsx, KB-0437).
+        ("GET", ["", "api", "account", "profile-layout"]) => true,
         // Reacting to a game's write-ups from its Library page (library/Writeups.tsx): only comments.
         ("POST", ["", "api", "reactions"]) => true,
         ("GET", ["", "api", rest]) if rest.starts_with("reactions?t=") => reaction_targets_allowed(&rest["reactions?t=".len()..]),
@@ -1975,6 +2273,20 @@ fn friend_route_allowed(method: &str, path: &str) -> bool {
         ("DELETE", ["", "api", "account", "collections", n, rest]) => {
             id(n) && rest.strip_prefix("items?slug=").is_some_and(collections::plain_slug)
         }
+        // Playing now, Played and Find players on a game's Library page
+        // (library/PlayersHere.tsx): one game's lists, Played a page at a
+        // time, the account's own post, reporting someone else's, and the
+        // "Show me to others playing the same game" setting.
+        ("GET", ["", "api", "games", slug, rest]) => {
+            collections::plain_slug(slug)
+                && (*rest == "players"
+                    || rest
+                        .strip_prefix("players?list=played&cursor=")
+                        .is_some_and(|c| !c.is_empty() && c.len() <= 4 && c.bytes().all(|b| b.is_ascii_digit())))
+        }
+        ("POST" | "DELETE", ["", "api", "games", slug, "looking"]) => collections::plain_slug(slug),
+        ("POST", ["", "api", "looking", n, "report"]) => id(n),
+        ("GET" | "PUT", ["", "api", "privacy", "social"]) => true,
         _ => false,
     }
 }
@@ -2045,7 +2357,9 @@ fn store_friend_fetch(
 #[tauri::command]
 fn store_friend_done(app: tauri::AppHandle, webview: tauri::Webview, result: serde_json::Value) -> Result<(), String> {
     from_kryoto_store(&app, &webview)?;
-    if result.to_string().len() > 16 * 1024 || !result.get("id").is_some_and(|v| v.is_string()) {
+    // A game's Players answer (12 playing, 10 played, its Find players posts)
+    // passes 16 KB on a busy game; past the cap the shell would only time out.
+    if result.to_string().len() > 64 * 1024 || !result.get("id").is_some_and(|v| v.is_string()) {
         return Err("Not an answer.".into());
     }
     app.emit_to("main", "store-friend-done", result).map_err(|e| e.to_string())
@@ -2090,8 +2404,24 @@ pub fn run() {
         // not leave the "did it draw?" marker behind (KB-0311).
         return;
     }
+    let context = tauri::generate_context!();
+    channel::set_identifier(&context.config().identifier);
     let args: Vec<String> = std::env::args().collect();
-    let to_tray = display_env::to_tray(&args, display_env::relaunched());
+    // `--tray` (a start at sign-in) keeps the window hidden, except for the
+    // start an update makes from the open window (window_place.rs).
+    let relaunch = channel::data_dir().and_then(|d| window_place::take_relaunch(&d));
+    let version = context.package_info().version.to_string();
+    channel::set_version(&version);
+    let version_changed = channel::data_dir()
+        .and_then(|d| window_place::swap_version(&d, &version))
+        .is_some_and(|before| before != version);
+    // Debug builds only: start in the tray, for a test the owner never sees
+    // (2026-12-04: no window may appear on the visible desktop during tests).
+    let dev_hidden = cfg!(debug_assertions) && std::env::var_os("KRYOTO_DEV_START_HIDDEN").is_some();
+    let to_tray = dev_hidden || window_place::stays_in_tray(display_env::to_tray(&args, display_env::relaunched()), relaunch.as_ref(), version_changed);
+    if let Some(note) = &relaunch {
+        window_place::remember_view(note.view.clone());
+    }
     // Still before GTK starts (the Builder below), which reads these variables.
     display_env::apply(display_env::arms_probe(true, to_tray));
     appimage_tls::apply();
@@ -2104,6 +2434,10 @@ pub fn run() {
         _ => None,
     };
     tauri::Builder::default()
+        // tao listens to raw keyboard input by default, which nothing here uses. While a program does,
+        // Windows does not call its own key listener (screenshots/windows.rs) when its window is in
+        // front: the overlay's key opened the panel and could never close it.
+        .device_event_filter(tauri::DeviceEventFilter::Always)
         .manage(library::Running::default())
         .manage(downloads::Downloads::new())
         .manage(storage::Moving::default())
@@ -2125,7 +2459,7 @@ pub fn run() {
             // the switch off, that entry is left over (settings reset or
             // restored, an old install): take it away and don't start.
             let start_with_system = settings::load(app.handle()).start_with_system;
-            if to_tray && !start_with_system {
+            if to_tray && !start_with_system && !dev_hidden {
                 logging::info("system", "started at sign-in with Start with Windows off; removing the entry and quitting");
                 if let Err(e) = system::set_autostart(false) {
                     logging::error("system", &format!("start with Windows: {e}"));
@@ -2161,7 +2495,17 @@ pub fn run() {
             library::recover_sessions(app.handle());
             library::fill_branches(app.handle());
             library::fill_icons(app.handle());
-            art::prune(app.handle(), 512 * 1024 * 1024);
+            // Shortcuts made by earlier versions show the game's icon, not the app's.
+            shortcuts::refresh_all(app.handle());
+            // Off the synchronous setup path: walking hundreds of cached art
+            // files on disk before `main.show()` delays first paint.
+            let prune_app = app.handle().clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                if !system::EXITING.load(std::sync::atomic::Ordering::SeqCst) {
+                    art::prune(&prune_app, 512 * 1024 * 1024);
+                }
+            });
             if let Some(l) = listener.take() {
                 system::serve_instance(app.handle().clone(), l);
             }
@@ -2178,6 +2522,12 @@ pub fn run() {
                     display_env::watch_crashes(&view);
                 }
                 system::round_corners(&main, false);
+                // Behind other windows, all of it, the views rest (KB-0469).
+                #[cfg(windows)]
+                system::watch_cover(&main);
+                system::no_alt_menu(&main);
+                // The overlay's key, when it is on: it opens over Kryoto itself too, before any game runs.
+                screenshots::sync(app.handle());
                 // The window's name is in tauri.conf.json per platform; the preview
                 // app says it is the preview in the taskbar too (src/channel.rs).
                 if channel::PREVIEW {
@@ -2185,6 +2535,7 @@ pub fn run() {
                 }
                 if !to_tray {
                     let _ = main.show();
+                    system::mark_main_up(true);
                 }
                 // After show: before it, Windows still counts a caption in a frameless
                 // window's size. The page has not loaded yet, so nothing is drawn first.
@@ -2217,16 +2568,22 @@ pub fn run() {
             });
             if window.label() == "main" {
                 system::on_main_window_event(window, event);
+                window_place::on_main_window_event(window, event);
             } else if window.label() == pet::LABEL {
                 pet::on_window_event(window, event);
             } else if window.label() == system::TRAY_PANEL_LABEL && matches!(event, WindowEvent::Focused(false)) {
-                let _ = window.hide();
+                // After the focus event, not inside it (system.rs `later`, KB-0370).
+                let w = window.clone();
+                system::later(window.app_handle(), move || {
+                    let _ = w.hide();
+                });
             }
         })
         // Updates: checked against latest.json on the newest GitHub release,
         // signed with the key in tauri.conf.json. Only the shell's own view may
-        // call them (capabilities/updater.json), never a Store page.
-        .plugin(tauri_plugin_updater::Builder::new().build())
+        // call them (capabilities/updater.json), never a Store page. An AppImage asks
+        // for the one of the two AppImages its system starts (update_target.rs).
+        .plugin(update_target::updater_plugin())
         .plugin(tauri_plugin_process::init())
         .plugin(
             PluginBuilder::<tauri::Wry, ()>::new("app-context-menu")
@@ -2319,8 +2676,11 @@ pub fn run() {
                         }
                     }
                     // kryo.to's "Open in Kryoto Desktop", pressed inside the app.
-                    if url.scheme() == links::SCHEME {
-                        links::deliver(webview.app_handle(), url.as_str());
+                    // Deferred out of on_navigation (KB-0370): deliver calls show_main.
+                    if url.scheme() == links::SCHEME || url.scheme() == links::SITE_SCHEME {
+                        let app = webview.app_handle().clone();
+                        let raw = url.to_string();
+                        system::later(&app.clone(), move || links::deliver(&app, &raw));
                         return false;
                     }
                     let _ = webview.app_handle().emit(
@@ -2349,6 +2709,13 @@ pub fn run() {
                 },
             );
             let load = STORE_LOAD.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            // See-through only for kryo.to's own pages: another site (a sign-in
+            // provider) may leave its background to the view, and its words
+            // would sit straight on the covers.
+            if loading && STORE_BEHIND.load(std::sync::atomic::Ordering::SeqCst) {
+                let kryo = is_kryoto(payload.url(), webview.app_handle());
+                let _ = webview.set_background_color(if kryo { Some(tauri::window::Color(0, 0, 0, 0)) } else { None });
+            }
             if loading {
                 KRYOTO_ANSWERED.store(false, std::sync::atomic::Ordering::SeqCst);
                 // The page's `load` waits for every image, ad and frame on it;
@@ -2358,12 +2725,23 @@ pub fn run() {
                 // (`__kryoDesktop`), so the copy at `load` does nothing then.
                 let view = webview.clone();
                 tauri::async_runtime::spawn(async move {
-                    for _ in 0..150 {
-                        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-                        if STORE_LOAD.load(std::sync::atomic::Ordering::SeqCst) != load {
+                    // Exponential backoff (200 -> 500 -> 1000 ms), stopping as
+                    // soon as the page answers or a new load begins.
+                    let mut delay_ms = 200u64;
+                    let mut elapsed_ms = 0u64;
+                    while elapsed_ms < 30_000 {
+                        tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                        elapsed_ms += delay_ms;
+                        delay_ms = match delay_ms {
+                            200 => 500,
+                            _ => 1000,
+                        };
+                        if STORE_LOAD.load(std::sync::atomic::Ordering::SeqCst) != load
+                            || KRYOTO_ANSWERED.load(std::sync::atomic::Ordering::SeqCst)
+                        {
                             return;
                         }
-                        let Ok(url) = view.url() else { return };
+                        let Some(url) = system::view_url(&view) else { return };
                         let kryo = is_kryoto(&url, view.app_handle());
                         let script = store_script(kryo, store_still_now(view.app_handle()));
                         let _ = view.eval(format!("if (document.readyState !== 'loading' && !window.__kryoDesktop && location.href !== 'about:blank') {{ {script} }}"));
@@ -2387,7 +2765,19 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             community_offer::community_offer_state,
             preview_report::preview_report_screenshot,
+            screenshots::screenshots_list,
+            screenshots::screenshots_all,
+            screenshots::screenshot_delete,
+            screenshots::screenshot_open,
+            screenshots::screenshot_reveal,
+            screenshots::screenshots_forget_game,
+            screenshots::screenshots_set_dir,
             preview_report::preview_report_send,
+            preview_report::preview_report_signed_out,
+            preview_report::preview_report_flush,
+            phone::catalog_downloads,
+            preview_report::preview_round,
+            art::game_images_folder,
             preview_report::preview_reports_mine,
             community_offer::community_offer_add_shot,
             community_offer::community_offer_send,
@@ -2546,6 +2936,8 @@ pub fn run() {
             store_mount,
             signin_handoff::sign_in_in_browser,
             store_visible,
+            store_behind,
+            store_wall,
             store_sign_out,
             store_mark_read,
             store_notifications_shown,
@@ -2674,9 +3066,26 @@ pub fn run() {
             system::window_became_client,
             system::pet_desktop_note,
             system::window_state_get,
+            window_place::window_saved_get,
+            window_place::window_saving,
+            companion::companion_back,
+            companion::companion_expand,
+            companion::companion_toggle,
+            companion::companion_up,
+            companion::companion_state,
+            companion::companion_test_press,
+            overlay_sys::overlay_system_stats,
+            overlay_sys::overlay_audio_state,
+            overlay_sys::overlay_audio_set_volume,
+            overlay_sys::overlay_audio_set_mute,
+            overlay_sys::overlay_audio_session_volume,
+            overlay_sys::overlay_audio_session_mute,
+            window_place::update_restart_prepare,
+            window_place::relaunch_view,
             pet::pet_menu,
             pet::pet_drag,
             pet::pet_hit,
+            pet::pet_shape,
             pet::pet_shown,
             addons::addons_list,
             addons::addons_get,
@@ -2699,15 +3108,30 @@ pub fn run() {
             collections::collection_later,
             collections::collection_forget,
             store_library_changed,
-            menus::menu_hover
+            store_set_look,
+            store_set_language,
+            menus::menu_hover,
+            menus::menu_point
         ])
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running Kryoto Desktop");
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_look_passed_to_the_store_is_only_kryo_tos_values() {
+        let patch = |v: serde_json::Value| look_patch_json(serde_json::from_value(v).unwrap());
+        let ok = patch(serde_json::json!({ "design": "classic", "textSize": 112, "density": "compact" })).unwrap();
+        assert_eq!(serde_json::Value::Object(ok), serde_json::json!({ "design": "classic", "textSize": 112, "density": "compact" }));
+        // Desktop's own 150% is never sent; nor is a made-up design or anything aimed at the page.
+        assert!(patch(serde_json::json!({ "textSize": 150 })).is_err());
+        assert!(patch(serde_json::json!({ "design": "kit" })).is_err());
+        assert!(patch(serde_json::json!({ "contrast": "more'});alert(1);//" })).is_err());
+        assert!(patch(serde_json::json!({})).unwrap().is_empty());
+    }
 
     /// Every command the shell can call must be allowed for its window, or
     /// Tauri refuses it at runtime with "Command not found" - which is how
@@ -2790,6 +3214,9 @@ mod tests {
         assert!(friend_route_allowed("PUT", "/api/account/emoji-usage"));
         assert!(!friend_route_allowed("DELETE", "/api/account/emoji-usage"));
         assert!(!friend_route_allowed("PUT", "/api/account/profile"));
+        // The profile pet is read, never written, from the app (KB-0437).
+        assert!(friend_route_allowed("GET", "/api/account/profile-layout"));
+        assert!(!friend_route_allowed("PUT", "/api/account/profile-layout"));
         assert!(friend_route_allowed("POST", "/api/reactions"));
         assert!(friend_route_allowed("GET", "/api/reactions?t=comment:12,comment:7"));
         assert!(!friend_route_allowed("GET", "/api/reactions?t=profile:mira"));
@@ -2827,6 +3254,43 @@ mod tests {
         }
     }
 
+    /// Players on a game's page reach one game's lists, the account's own
+    /// post, a report and the one privacy setting, nothing wider.
+    #[test]
+    fn players_stay_on_their_routes() {
+        for (m, p) in [
+            ("GET", "/api/games/deep-rock-galactic/players"),
+            ("GET", "/api/games/deep-rock-galactic/players?list=played&cursor=10"),
+            ("POST", "/api/games/deep-rock-galactic/looking"),
+            ("DELETE", "/api/games/deep-rock-galactic/looking"),
+            ("POST", "/api/looking/123/report"),
+            ("GET", "/api/privacy/social"),
+            ("PUT", "/api/privacy/social"),
+        ] {
+            assert!(friend_route_allowed(m, p), "{m} {p}");
+        }
+        for (m, p) in [
+            ("GET", "/api/games/../players"),
+            ("GET", "/api/games/Deep/players"),
+            ("GET", "/api/games/drg/players?list=played"),
+            ("GET", "/api/games/drg/players?list=played&cursor=10&x=1"),
+            ("GET", "/api/games/drg/players?list=played&cursor=99999"),
+            ("GET", "/api/games/drg/players?x=1"),
+            ("POST", "/api/games/drg/players"),
+            ("GET", "/api/games/drg/looking"),
+            ("PUT", "/api/games/drg/looking"),
+            ("GET", "/api/games/drg/downloads"),
+            ("GET", "/api/looking"),
+            ("DELETE", "/api/looking/123"),
+            ("POST", "/api/looking/abc/report"),
+            ("POST", "/api/admin/looking/mutes"),
+            ("DELETE", "/api/privacy/social"),
+            ("PUT", "/api/privacy"),
+        ] {
+            assert!(!friend_route_allowed(m, p), "{m} {p}");
+        }
+    }
+
     /// Chat acts on the account's encrypted messages and keys: only the
     /// shell's own `main` view may call it. A Store page (any remote site) and
     /// the menu view must never be granted a chat command.
@@ -2849,6 +3313,24 @@ mod tests {
         assert!(cap.get("remote").is_none(), "chat must never be granted to remote URLs");
     }
 
+    /// The sign-in box's wall message (`store_wall`), and the still-wall rule beside it.
+    #[test]
+    fn the_sign_in_wall_goes_to_kryoto_pages_as_json_only() {
+        // Only a kryo-wall object, written out as JSON: nothing else reaches the page.
+        assert!(wall_message(&serde_json::json!({ "type": "other" })).is_none());
+        assert!(wall_message(&serde_json::json!("alert(1)")).is_none());
+        let sync = serde_json::json!({ "type": "kryo-wall", "mode": "sync", "covers": ["https://x/a.jpg\"</script>"], "x": 1, "y": 2 });
+        let json = wall_message(&sync).unwrap();
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&json).unwrap(), sync);
+        *STORE_WALL.lock().unwrap() = Some(json.clone());
+        assert!(store_script(true, false).ends_with(&wall_post(&json)));
+        assert!(!store_script(false, false).contains("kryo-wall"));
+        *STORE_WALL.lock().unwrap() = None;
+        assert!(!store_script(true, false).contains("postMessage"));
+        // The sign-in pages' own wall keeps moving on Linux unless Still backgrounds is on.
+        assert!(store_script(true, false).contains(".kryo-landing-track:not(.kryo-auth-page .kryo-landing-track)"));
+    }
+
     /// Still backgrounds reach the Store's pages: the script starts with them
     /// on or off and keeps the switch for Settings, with no placeholder left
     /// for the page to choke on.
@@ -2864,12 +3346,24 @@ mod tests {
         assert!(BROWSER_STATE_SCRIPT.contains("if (on && KRYO)"));
         for s in [&on, &off] {
             assert!(s.contains("window.__kryoStill = (on) =>"));
-            assert!(!s.contains("__STILL__") && !s.contains("__STILL_WALL__") && !s.contains("__KRYO__"));
+            assert!(!s.contains("__STILL__") && !s.contains("__STILL_WALL__") && !s.contains("__KRYO__") && !s.contains("__BEHIND__"));
         }
         // Animations end at once rather than being removed, so what fades in
         // still ends shown.
         assert!(BROWSER_STATE_SCRIPT.contains("animation-duration:0.01ms!important"));
         assert!(BROWSER_STATE_SCRIPT.contains("transition-duration:0.01ms!important"));
+    }
+
+    #[test]
+    fn the_store_is_told_a_language_code_or_null_and_nothing_else() {
+        assert_eq!(store_language_json(None).unwrap(), "null");
+        assert_eq!(store_language_json(Some("pt-BR")).unwrap(), "\"pt-BR\"");
+        assert!(store_language_json(Some("")).is_err());
+        assert!(store_language_json(Some("en\");alert(1)//")).is_err());
+        // The page hook the command calls, and what the page says back.
+        assert!(BROWSER_STATE_SCRIPT.contains("window.__kryoDesktopSetLanguage = (code) =>"));
+        assert!(BROWSER_STATE_SCRIPT.contains("languageApp: root.dataset.langApp || null"));
+        assert!(BROWSER_STATE_SCRIPT.contains("'data-lang-app'"));
     }
 
     /// Remote is opt-in (remote.rs): a Store page can only say it was turned

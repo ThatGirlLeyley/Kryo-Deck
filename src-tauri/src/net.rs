@@ -152,6 +152,31 @@ async fn settle(host: &str, system: Result<Vec<SocketAddr>, String>) -> Result<V
     Ok(public.into_iter().map(|ip| SocketAddr::new(ip, 0)).collect())
 }
 
+/// `localhost` and every name under it are this PC (RFC 6761), as browsers
+/// and the web view treat them; Windows' resolver knows only `localhost`
+/// itself. A developer endpoint such as `http://shelf.localhost:3104` loaded in
+/// the Store while every request of the app's own failed with "No such host
+/// is known", so the app called the network blocked and could not sign chat in.
+pub fn loopback_name(host: &str) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    host == "localhost" || host.ends_with(".localhost")
+}
+
+/// A site on this PC (a developer endpoint): no network between, so nothing
+/// on the way can block it, and no answer means its server is not running.
+pub fn loopback_url(url: &str) -> bool {
+    url::Url::parse(url).ok().is_some_and(|u| match u.host() {
+        Some(url::Host::Domain(d)) => loopback_name(d),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    })
+}
+
+fn loopback_addrs(port: u16) -> Vec<SocketAddr> {
+    vec![SocketAddr::new(IpAddr::from([127, 0, 0, 1]), port), SocketAddr::new(IpAddr::from([0u16, 0, 0, 0, 0, 0, 0, 1]), port)]
+}
+
 /// reqwest's resolver: see the module's words.
 pub struct Resolver;
 
@@ -159,6 +184,9 @@ impl reqwest::dns::Resolve for Resolver {
     fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
         let host = name.as_str().to_string();
         Box::pin(async move {
+            if loopback_name(&host) {
+                return Ok(Box::new(loopback_addrs(0).into_iter()) as reqwest::dns::Addrs);
+            }
             let system = tokio::net::lookup_host((host.as_str(), 0)).await.map(|a| a.collect::<Vec<_>>()).map_err(|e| e.to_string());
             let addrs = settle(&host, system).await.map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { format!("dns error: {e}").into() })?;
             Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
@@ -169,13 +197,31 @@ impl reqwest::dns::Resolve for Resolver {
 /// Where `host` is, as every client here would look it up (`Resolver`): for a
 /// client this app does not build itself, the updater's, to be told outright.
 pub async fn lookup(host: &str, port: u16) -> Vec<SocketAddr> {
+    if loopback_name(host) {
+        return loopback_addrs(port);
+    }
     let system = tokio::net::lookup_host((host, port)).await.map(|a| a.collect::<Vec<_>>()).map_err(|e| e.to_string());
     settle(host, system).await.map(|addrs| addrs.into_iter().map(|a| SocketAddr::new(a.ip(), port)).collect()).unwrap_or_default()
 }
 
+/// Shared plain TLS config backed by the cached `ROOTS` store, so every
+/// `net::builder()` call skips re-reading the OS root certificate store.
+static BASE_TLS: std::sync::LazyLock<rustls::ClientConfig> = std::sync::LazyLock::new(|| {
+    let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+    let mut config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("default TLS protocol versions")
+        .with_root_certificates(ROOTS.clone())
+        .with_no_client_auth();
+    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    config
+});
+
 /// Every HTTP client in the app starts here.
 pub fn builder() -> reqwest::ClientBuilder {
-    reqwest::Client::builder().dns_resolver(std::sync::Arc::new(Resolver))
+    reqwest::Client::builder()
+        .dns_resolver(std::sync::Arc::new(Resolver))
+        .use_preconfigured_tls(BASE_TLS.clone())
 }
 
 /* ── Encrypted Client Hello for kryo.to's own connections ─────────────── */
@@ -555,6 +601,21 @@ mod tests {
     }
 
     #[test]
+    fn names_under_localhost_are_this_pc() {
+        for host in ["localhost", "shelf.localhost", "A.B.LOCALHOST.", "kryo-web.localhost"] {
+            assert!(loopback_name(host), "{host}");
+        }
+        for host in ["localhost.kryo.to", "notlocalhost", "kryo.to", "127.0.0.1"] {
+            assert!(!loopback_name(host), "{host}");
+        }
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let found = rt.block_on(lookup("shelf.localhost", 3104));
+        assert!(loopback_url("http://shelf.localhost:3104/") && loopback_url("http://127.0.0.1:3100") && loopback_url("http://[::1]:3100"));
+        assert!(!loopback_url("https://kryo.to") && !loopback_url("https://preview.kryo.to/"));
+        assert_eq!(found.first(), Some(&SocketAddr::new(IpAddr::from([127, 0, 0, 1]), 3104)));
+    }
+
+    #[test]
     fn only_kryotos_own_names_are_looked_up_elsewhere() {
         for host in ["kryo.to", "dl.kryo.to", "chat.kryo.to", "KRYO.TO."] {
             assert!(ours(host), "{host}");
@@ -722,6 +783,13 @@ mod tests {
         *ECH.lock().unwrap() = Ech::Unknown;
         assert!(ech_for("https://kryo.to/").is_none());
         *KEYED.lock().unwrap() = None;
+    }
+
+    #[test]
+    fn builder_reuses_cached_tls_config() {
+        assert!(builder().build().is_ok());
+        assert!(builder().timeout(Duration::from_secs(5)).build().is_ok());
+        assert_eq!(BASE_TLS.alpn_protocols, vec![b"h2".to_vec(), b"http/1.1".to_vec()]);
     }
 
     /// Live: kryo.to's key from its DNS, a request with it, and Cloudflare's own

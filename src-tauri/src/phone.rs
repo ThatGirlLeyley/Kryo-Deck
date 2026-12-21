@@ -127,6 +127,16 @@ pub struct PhoneLook {
     /// Classic line icons instead of Kryoto's pixel ones (kryo.to, Appearance > Icons).
     #[serde(default)]
     pub classic_icons: bool,
+    /// `shelf` or `classic` (kryo.to, Appearance > Design). Absent from older PCs.
+    #[serde(default)]
+    pub design: Option<String>,
+    /// Shelf's options, only when not the default: `compact`, `more`, `solid`.
+    #[serde(default)]
+    pub density: Option<String>,
+    #[serde(default)]
+    pub contrast: Option<String>,
+    #[serde(default)]
+    pub transparency: Option<String>,
 }
 
 static PROFILE: Mutex<Option<PhoneProfile>> = Mutex::new(None);
@@ -174,6 +184,10 @@ pub fn phone_report_look(look: PhoneLook) {
         season: look.season.as_deref().and_then(token),
         reduced_motion: look.reduced_motion,
         classic_icons: look.classic_icons,
+        design: Some(if look.design.as_deref() == Some("classic") { "classic" } else { "shelf" }.into()),
+        density: look.density.filter(|v| v == "compact"),
+        contrast: look.contrast.filter(|v| v == "more"),
+        transparency: look.transparency.filter(|v| v == "solid"),
     };
     if let Ok(mut slot) = LOOK.lock() {
         *slot = Some(clean);
@@ -786,6 +800,10 @@ pub struct Session {
     pub client: reqwest::Client,
     pub endpoint: String,
     cookie: String,
+    /// kryo.to's session itself, when signed in: sent as `Authorization:
+    /// Bearer` on `/api/games/<slug>/downloads`, so kryo.to's API gate counts
+    /// the call against this account's allowance rather than the network's.
+    token: Option<String>,
     /// The Store holds kryo.to's session cookie: without it kryo.to cannot
     /// count a mint as this install's (a guest), and only the check can.
     signed_in: bool,
@@ -813,14 +831,13 @@ pub fn session<R: Runtime>(app: &AppHandle<R>) -> Result<Session, String> {
 pub fn session_over<R: Runtime>(app: &AppHandle<R>, local: Option<std::net::IpAddr>) -> Result<Session, String> {
     let endpoint = settings::catalog_endpoint(&settings::load(app));
     let base = url::Url::parse(&endpoint).map_err(|e| e.to_string())?;
-    let found: Vec<(String, String, Option<i64>)> = app
-        .get_webview(crate::STORE)
-        .and_then(|view| view.cookies_for_url(base.clone()).ok())
+    let found: Vec<(String, String, Option<i64>)> = crate::system::store_cookies(app, base.clone())
         .map(|jar| jar.iter().map(|c| (c.name().to_string(), c.value().to_string(), c.expires_datetime().map(|t| t.unix_timestamp()))).collect())
         .unwrap_or_default();
     // Only kryo.to's session signs the app in (`session_cookie`). A guest
     // still gets a session with the Store's other cookies: its mint waits for
     // a sign-in (`mint_release`) unless the page's own check came with it.
+    let token = found.iter().filter(|(name, value, _)| name == SESSION_COOKIE && !value.trim().is_empty()).max_by_key(|(_, _, expires)| expires.unwrap_or(i64::MAX)).map(|(_, value, _)| value.clone());
     let (cookie, signed_in) = match session_cookie(&found) {
         Some(cookie) => (cookie, true),
         None => (found.iter().map(|(name, value, _)| format!("{name}={value}")).collect::<Vec<_>>().join("; "), false),
@@ -836,7 +853,8 @@ pub fn session_over<R: Runtime>(app: &AppHandle<R>, local: Option<std::net::IpAd
         .local_address(local)
         .build()
         .map_err(|e| e.to_string())?;
-    Ok(Session { client, endpoint, cookie, signed_in })
+    let token = token.filter(|_| signed_in);
+    Ok(Session { client, endpoint, cookie, token, signed_in })
 }
 
 /// What a request from the phone that needs an account says.
@@ -890,6 +908,19 @@ fn signed_in_again(app: &AppHandle) {
     }
 }
 
+/// kryo.to's session from the Store, when signed in: the `Authorization:
+/// Bearer` of a `/api/games/<slug>/downloads` call made without `Session`.
+/// Reads the cookie directly without constructing a full `reqwest::Client`.
+pub fn bearer<R: Runtime>(app: &AppHandle<R>) -> Option<String> {
+    let endpoint = settings::catalog_endpoint(&settings::load(app));
+    let base = url::Url::parse(&endpoint).ok()?;
+    let jar = crate::system::store_cookies(app, base)?;
+    jar.iter()
+        .filter(|c| c.name() == SESSION_COOKIE && !c.value().trim().is_empty())
+        .max_by_key(|c| c.expires_datetime().map(|t| t.unix_timestamp()).unwrap_or(i64::MAX))
+        .map(|c| c.value().to_string())
+}
+
 /// kryo.to's session cookie (kryo.to lib/session.ts `SESSION_COOKIE`).
 const SESSION_COOKIE: &str = "kryo_session";
 
@@ -932,9 +963,11 @@ pub(crate) fn session_cookie(cookies: &[(String, String, Option<i64>)]) -> Optio
 /// `/api/games/<slug>/downloads` as the signed-in app, which kryo.to answers
 /// with the links (an anonymous caller may get the metadata only).
 pub async fn listing(session: &Session, slug: &str) -> Result<serde_json::Value, String> {
-    session
-        .get(&format!("/api/games/{slug}/downloads"))
-        .send()
+    let mut req = session.get(&format!("/api/games/{slug}/downloads"));
+    if let Some(token) = &session.token {
+        req = req.bearer_auth(token);
+    }
+    req.send()
         .await
         .map_err(|e| format!("Could not reach kryo.to: {}", crate::logging::why(&e)))?
         .error_for_status()
@@ -949,6 +982,25 @@ pub async fn listing(session: &Session, slug: &str) -> Result<serde_json::Value,
 
 /// What `listing` says for a game kryo.to took off (404 or 410).
 const NO_SUCH_GAME: &str = "kryo.to has no such game.";
+
+/// A game's `/api/games/<slug>/downloads` for the shell (src/lib/library.ts
+/// `fetchGameApi`), asked here so a signed-in call carries the account's
+/// session as `Authorization: Bearer` without the page ever holding it.
+/// Answers kryo.to's status and body as it gave them.
+#[tauri::command(async)]
+pub async fn catalog_downloads(app: AppHandle, slug: String) -> Result<(u16, String), String> {
+    if slug.is_empty() || slug.len() > 160 || !slug.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        return Err("Not a game.".into());
+    }
+    let s = session(&app)?;
+    let mut req = s.get(&format!("/api/games/{slug}/downloads"));
+    if let Some(token) = &s.token {
+        req = req.bearer_auth(token);
+    }
+    let res = req.send().await.map_err(|e| format!("Could not reach kryo.to: {}", crate::logging::why(&e)))?;
+    let status = res.status().as_u16();
+    Ok((status, res.text().await.map_err(|e| e.to_string())?))
+}
 
 /// Whether `listing`'s error means the game is gone from kryo.to (catalog_gone.rs).
 pub fn listing_says_gone(error: &str) -> bool {
@@ -1724,11 +1776,13 @@ mod tests {
 
     #[test]
     fn the_look_a_phone_follows_is_cleaned() {
-        phone_report_look(PhoneLook { theme: "dark".into(), palette: "amber".into(), radius: "x\"><script>".into(), font: "".into(), season: Some("bad season".into()), reduced_motion: true, classic_icons: false });
+        phone_report_look(PhoneLook { theme: "dark".into(), palette: "amber".into(), radius: "x\"><script>".into(), font: "".into(), season: Some("bad season".into()), reduced_motion: true, classic_icons: false, design: Some("x".into()), density: Some("compact".into()), contrast: Some("x\"><".into()), transparency: None });
         let look = LOOK.lock().unwrap().clone().unwrap();
         assert_eq!((look.palette.as_str(), look.radius.as_str(), look.font.as_str()), ("amber", "pill", "teletext"));
         assert_eq!(look.season, None);
         assert!(look.reduced_motion);
+        assert_eq!(look.design.as_deref(), Some("shelf"));
+        assert_eq!((look.density.as_deref(), look.contrast.as_deref(), look.transparency.as_deref()), (Some("compact"), None, None));
     }
 
     #[test]
