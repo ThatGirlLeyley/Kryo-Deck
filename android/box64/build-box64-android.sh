@@ -6,7 +6,7 @@ set -e
 NDK="${NDK:?Set NDK to your Android NDK folder (r27c tested)}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 WORK="${WORK:-/tmp/box64-android-build}"
-REF=14bc474
+REF=14bc4749249148a1c83de22016838ef5b3bb5da9
 rm -rf "$WORK" && mkdir -p "$WORK" && cd "$WORK"
 git init -q src
 git -C src remote add origin https://github.com/ptitSeb/box64.git

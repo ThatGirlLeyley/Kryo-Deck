@@ -2,6 +2,12 @@
 
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
+## Frost display: glibc symbols for X11 libraries
+- The build 112 Play log showed Box64 could not load `libX11.so.6` and `libbsd.so.0`: the x86_64 glibc libraries need a few glibc functions that Android's libc does not have (`__fdelt_chk`, `__mbstowcs_chk`, `__explicit_bzero_chk`, `fopencookie`). Without `libX11`, Wine's X11 driver could not start its display connection, so the game exited with code 5.
+- Box64 now has Android versions of these four functions in its wrapped libc: `__fdelt_chk` (the `fd_set` bounds check), `__mbstowcs_chk` and `__explicit_bzero_chk` (the fortified forms of `mbstowcs` and `explicit_bzero`), and `fopencookie` (built on Android's `funopen64`). This is in `android/box64/android.patch`; `libbox64.so` is rebuilt from the same Box64 commit (`14bc474`) with NDK r27c.
+- `build-box64-android.sh` now uses the full commit hash for `REF`: the short hash failed with `git fetch --depth 1`.
+- Next: test on the phone again. The Play log will show if Wine's X11 driver now connects to the app's X11 server, and what the server still has to answer.
+
 ## Frost display: small X server
 - Frost now has a small X11 server inside the app (`X11Server.kt`, Kryodeck's own code). It listens on `127.0.0.1:6000` (display `:0` over TCP). It answers the core X11 requests Wine's X11 driver (`winex11.drv`) needs to open a display, create and map a window, set properties and draw pixels: connection setup, atoms, properties, windows, GCs, pixmaps, `PutImage`, `CopyArea`, rectangle and line drawing, colors. No extension is offered (no MIT-SHM, RENDER, XKB and so on), and there is no input yet.
 - `DISPLAY` is now set to `127.0.0.1:0` in `snowEnv`, so Wine's X11 driver has a display.

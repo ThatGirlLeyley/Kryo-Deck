@@ -213,10 +213,18 @@ index 1c96f4b..f49166e 100644
  {
      // skip all the parameter, but parse some of them
 diff --git a/src/wrapped/generated/functions_list.txt b/src/wrapped/generated/functions_list.txt
-index b79c33e..2a988d7 100644
+index b79c33e..8dea96d 100644
 --- a/src/wrapped/generated/functions_list.txt
 +++ b/src/wrapped/generated/functions_list.txt
-@@ -4347,6 +4347,7 @@
+@@ -4322,6 +4322,7 @@
+ #!defined(NOALIGN) iFEipii
+ #!defined(NOALIGN) iFEipiip
+ #!defined(NOALIGN) iFEipipp
++#defined(ANDROID) vFEpLL
+ #!defined(STATICBUILD) lFiN
+ #!defined(STATICBUILD) iFlip
+ #!defined(STATICBUILD) iFLLi
+@@ -4347,6 +4348,7 @@
  #() iFEpuvvppp -> iFEpuppp
  wrappedalure:
  wrappedalut:
@@ -224,7 +232,7 @@ index b79c33e..2a988d7 100644
  wrappedanl:
  wrappedatk:
  - vFp:
-@@ -5674,6 +5675,7 @@ wrappedlibc:
+@@ -5674,6 +5676,7 @@ wrappedlibc:
    - free
  - iFv:
    - __getpagesize
@@ -232,7 +240,12 @@ index b79c33e..2a988d7 100644
    - fork
    - getpagesize
    - sched_getcpu
-@@ -5711,6 +5713,12 @@ wrappedlibc:
+@@ -5707,10 +5710,17 @@ wrappedlibc:
+   - __sysconf
+   - sysconf
+ - LFL:
++  - __fdelt_chk
+   - getauxval
  - LFp:
    - malloc_usable_size
  - pFv:
@@ -245,7 +258,15 @@ index b79c33e..2a988d7 100644
    - get_current_dir_name
  - pFl:
    - __sbrk
-@@ -5987,6 +5995,8 @@ wrappedlibc:
+@@ -5858,6 +5868,7 @@ wrappedlibc:
+ - vFpup:
+   - _ITM_addUserCommitAction
+ - vFpLL:
++  - __explicit_bzero_chk
+   - free_aligned_sized
+ - vFppL:
+   - _ITM_memcpyRnWt
+@@ -5987,6 +5998,8 @@ wrappedlibc:
    - qsort
  - vFppiV:
    - makecontext
@@ -254,8 +275,17 @@ index b79c33e..2a988d7 100644
  - vFpppp:
    - __libc_init
  - iFiiip:
+@@ -6045,6 +6058,8 @@ wrappedlibc:
+   - getdelim
+ - lFppLL:
+   - __readlink_chk
++- LFppLL:
++  - __mbstowcs_chk
+ - vFpiipV:
+   - argp_failure
+ - vFpLLpp:
 diff --git a/src/wrapped/generated/wrappedlibctypes.h b/src/wrapped/generated/wrappedlibctypes.h
-index 2f393b5..98743a6 100644
+index 2f393b5..a054e20 100644
 --- a/src/wrapped/generated/wrappedlibctypes.h
 +++ b/src/wrapped/generated/wrappedlibctypes.h
 @@ -91,6 +91,7 @@ typedef void (*vFiipV_t)(int32_t, int32_t, void*, ...);
@@ -266,7 +296,15 @@ index 2f393b5..98743a6 100644
  typedef void (*vFpppp_t)(void*, void*, void*, void*);
  typedef int32_t (*iFiiip_t)(int32_t, int32_t, int32_t, void*);
  typedef int32_t (*iFiiiN_t)(int32_t, int32_t, int32_t, ...);
-@@ -159,6 +160,7 @@ typedef int32_t (*iFppipppp_t)(void*, void*, int32_t, void*, void*, void*, void*
+@@ -113,6 +114,7 @@ typedef intptr_t (*lFippL_t)(int32_t, void*, void*, uintptr_t);
+ typedef intptr_t (*lFuipp_t)(uint32_t, int32_t, void*, void*);
+ typedef intptr_t (*lFppiS_t)(void*, void*, int32_t, void*);
+ typedef intptr_t (*lFppLL_t)(void*, void*, uintptr_t, uintptr_t);
++typedef uintptr_t (*LFppLL_t)(void*, void*, uintptr_t, uintptr_t);
+ typedef void (*vFpiipV_t)(void*, int32_t, int32_t, void*, ...);
+ typedef void (*vFpLLpp_t)(void*, uintptr_t, uintptr_t, void*, void*);
+ typedef int32_t (*iFiipup_t)(int32_t, int32_t, void*, uint32_t, void*);
+@@ -159,6 +161,7 @@ typedef int32_t (*iFppipppp_t)(void*, void*, int32_t, void*, void*, void*, void*
  	GO(cnd_destroy, vFp_t) \
  	GO(free, vFp_t) \
  	GO(__getpagesize, iFv_t) \
@@ -274,8 +312,11 @@ index 2f393b5..98743a6 100644
  	GO(fork, iFv_t) \
  	GO(getpagesize, iFv_t) \
  	GO(sched_getcpu, iFv_t) \
-@@ -186,6 +188,12 @@ typedef int32_t (*iFppipppp_t)(void*, void*, int32_t, void*, void*, void*, void*
+@@ -184,8 +187,15 @@ typedef int32_t (*iFppipppp_t)(void*, void*, int32_t, void*, void*, void*, void*
+ 	GO(syscall, lFv_t) \
+ 	GO(__sysconf, lFi_t) \
  	GO(sysconf, lFi_t) \
++	GO(__fdelt_chk, LFL_t) \
  	GO(getauxval, LFL_t) \
  	GO(malloc_usable_size, LFp_t) \
 +	GO(__ctype_b_loc, pFv_t) \
@@ -287,7 +328,15 @@ index 2f393b5..98743a6 100644
  	GO(get_current_dir_name, pFv_t) \
  	GO(__sbrk, pFl_t) \
  	GO(sbrk, pFl_t) \
-@@ -397,6 +405,7 @@ typedef int32_t (*iFppipppp_t)(void*, void*, int32_t, void*, void*, void*, void*
+@@ -302,6 +312,7 @@ typedef int32_t (*iFppipppp_t)(void*, void*, int32_t, void*, void*, void*, void*
+ 	GO(vsyslog, vFipA_t) \
+ 	GO(backtrace_symbols_fd, vFpii_t) \
+ 	GO(_ITM_addUserCommitAction, vFpup_t) \
++	GO(__explicit_bzero_chk, vFpLL_t) \
+ 	GO(free_aligned_sized, vFpLL_t) \
+ 	GO(_ITM_memcpyRnWt, vFppL_t) \
+ 	GO(_ITM_memcpyRtWn, vFppL_t) \
+@@ -397,6 +408,7 @@ typedef int32_t (*iFppipppp_t)(void*, void*, int32_t, void*, void*, void*, void*
  	GO(__vsyslog_chk, vFiipA_t) \
  	GO(qsort, vFpLLp_t) \
  	GO(makecontext, vFppiV_t) \
@@ -295,11 +344,19 @@ index 2f393b5..98743a6 100644
  	GO(__libc_init, vFpppp_t) \
  	GO(epoll_ctl, iFiiip_t) \
  	GO(semctl, iFiiiN_t) \
+@@ -433,6 +445,7 @@ typedef int32_t (*iFppipppp_t)(void*, void*, int32_t, void*, void*, void*, void*
+ 	GO(__getdelim, lFppiS_t) \
+ 	GO(getdelim, lFppiS_t) \
+ 	GO(__readlink_chk, lFppLL_t) \
++	GO(__mbstowcs_chk, LFppLL_t) \
+ 	GO(argp_failure, vFpiipV_t) \
+ 	GO(qsort_r, vFpLLpp_t) \
+ 	GO(__xmknodat, iFiipup_t) \
 diff --git a/src/wrapped/wrappedlibc.c b/src/wrapped/wrappedlibc.c
-index 0bcad22..05aadd6 100644
+index 0bcad22..93a98b6 100644
 --- a/src/wrapped/wrappedlibc.c
 +++ b/src/wrapped/wrappedlibc.c
-@@ -4146,8 +4146,109 @@ void InitCpuModel()
+@@ -4146,8 +4146,194 @@ void InitCpuModel()
  #endif
  
  #ifdef ANDROID
@@ -403,13 +460,98 @@ index 0bcad22..05aadd6 100644
 +    p = k_ctype_toupper + K_CTYPE_OFF;
 +    return &p;
 +}
++
++// glibc fortify helpers that glibc-built libraries (libX11, libbsd) need;
++// bionic has no versions of them.
++EXPORT int64_t my___fdelt_chk(x64emu_t* emu, uintptr_t fd)
++{
++    (void)emu;
++    if(fd >= 1024)
++        abort();
++    return (int64_t)(fd / 64);
++}
++
++EXPORT uintptr_t my___mbstowcs_chk(x64emu_t* emu, void* dst, const char* src, uintptr_t len, uintptr_t dstlen)
++{
++    (void)emu;
++    if(dstlen != (uintptr_t)-1 && dstlen < len)
++        abort();
++    return mbstowcs((wchar_t*)dst, src, len);
++}
++
++// fopencookie does not exist on bionic; funopen64 has nearly the same callbacks
++// (its seek gets the offset by value, not by pointer). libbsd needs the symbol
++// so its own funopen works; the X11 libraries do not call it.
++typedef struct {
++    void* read;
++    void* write;
++    void* seek;
++    void* close;
++} k_cookie_io_functions_t;
++typedef struct {
++    uintptr_t r, w, s, c;
++    void* cookie;
++} k_cookie_t;
++extern FILE* funopen64(const void* cookie,
++    int (*read_fn)(void*, char*, int),
++    int (*write_fn)(void*, const char*, int),
++    int64_t (*seek_fn)(void*, int64_t, int),
++    int (*close_fn)(void*));
++static int k_cookie_read(void* p, char* buf, int size)
++{
++    k_cookie_t* cookie = (k_cookie_t*)p;
++    if(!cookie->r)
++        return -1;
++    return (int)RunFunctionFmt(cookie->r, "ppL", cookie->cookie, buf, (uintptr_t)size);
++}
++static int k_cookie_write(void* p, const char* buf, int size)
++{
++    k_cookie_t* cookie = (k_cookie_t*)p;
++    if(!cookie->w)
++        return -1;
++    return (int)RunFunctionFmt(cookie->w, "ppL", cookie->cookie, (void*)buf, (uintptr_t)size);
++}
++static int64_t k_cookie_seek(void* p, int64_t offset, int whence)
++{
++    k_cookie_t* cookie = (k_cookie_t*)p;
++    if(!cookie->s)
++        return -1;
++    int64_t off = offset;
++    int ret = (int)RunFunctionFmt(cookie->s, "ppi", cookie->cookie, &off, whence);
++    return ret ? -1 : off;
++}
++static int k_cookie_close(void* p)
++{
++    k_cookie_t* cookie = (k_cookie_t*)p;
++    int ret = 0;
++    if(cookie->c)
++        ret = (int)RunFunctionFmt(cookie->c, "p", cookie->cookie);
++    box_free(cookie);
++    return ret;
++}
++EXPORT void* my_fopencookie(x64emu_t* emu, void* cookie, void* mode, k_cookie_io_functions_t* s)
++{
++    (void)emu; (void)mode;
++    k_cookie_t* cb = (k_cookie_t*)box_calloc(1, sizeof(k_cookie_t));
++    if(!cb)
++        return NULL;
++    cb->r = (uintptr_t)s->read;
++    cb->w = (uintptr_t)s->write;
++    cb->s = (uintptr_t)s->seek;
++    cb->c = (uintptr_t)s->close;
++    cb->cookie = cookie;
++    FILE* f = funopen64(cb, s->read?k_cookie_read:NULL, s->write?k_cookie_write:NULL, s->seek?k_cookie_seek:NULL, k_cookie_close);
++    if(!f)
++        box_free(cb);
++    return f;
++}
  void ctSetup()
  {
 +    k_ctype_setup();
  }
  #else
  EXPORT const unsigned short int *my___ctype_b;
-@@ -4696,6 +4797,28 @@ EXPORT int my_munmap(x64emu_t* emu, void* addr, size_t length)
+@@ -4696,6 +4882,28 @@ EXPORT int my_munmap(x64emu_t* emu, void* addr, size_t length)
      return ret;
  }
  
@@ -438,7 +580,7 @@ index 0bcad22..05aadd6 100644
  EXPORT int my_mprotect(x64emu_t* emu, void *addr, unsigned long len, int prot)
  {
      #ifdef DYNAREC
-@@ -4709,6 +4832,10 @@ EXPORT int my_mprotect(x64emu_t* emu, void *addr, unsigned long len, int prot)
+@@ -4709,6 +4917,10 @@ EXPORT int my_mprotect(x64emu_t* emu, void *addr, unsigned long len, int prot)
      uintptr_t start = (uintptr_t)addr;
      if(box64_pagesize == X86_PAGE_SIZE) {
          int ret = mprotect(addr, len, prot);
@@ -450,7 +592,7 @@ index 0bcad22..05aadd6 100644
              updateProtection(start, len, prot);
              setGuestProtection(start, len, prot, 0);
 diff --git a/src/wrapped/wrappedlibc_private.h b/src/wrapped/wrappedlibc_private.h
-index 4ae8ab6..51a6dde 100644
+index 4ae8ab6..912e1c4 100644
 --- a/src/wrapped/wrappedlibc_private.h
 +++ b/src/wrapped/wrappedlibc_private.h
 @@ -54,7 +54,11 @@ GOM(__asprintf, iFEppV)
@@ -503,7 +645,31 @@ index 4ae8ab6..51a6dde 100644
  GOWM(error, vFEiipV)
  GOWM(error_at_line, vFEiipupV)
  //DATAB(error_message_count, 4)
-@@ -808,7 +828,11 @@ GOW(hdestroy, vFv)
+@@ -376,7 +396,11 @@ GOM(_exit, vFEi)
+ GOM(exit, vFEi)
+ GOW(_Exit, vFi)
+ GO(explicit_bzero, vFpL)
++#ifdef ANDROID
++GOM(__explicit_bzero_chk, vFEpLL)
++#else
+ GO(__explicit_bzero_chk, vFpLL)
++#endif
+ GO(faccessat, iFipii)
+ GOW(fallocate, iFiill)
+ GO(fallocate64, iFiiII)
+@@ -398,7 +422,11 @@ GOWM(fcntl64, iFEiiN)
+ GO(fcvt, pFdipp)
+ GO(fcvt_r, iFdipppL)
+ GO(fdatasync, iFi)
++#ifdef ANDROID
++GOM(__fdelt_chk, LFEL)
++#else
+ GO(__fdelt_chk, LFL)
++#endif
+ //GO(__fdelt_warn, 
+ //GO(fdetach, 
+ GO(fdopen, SFip)
+@@ -808,7 +836,11 @@ GOW(hdestroy, vFv)
  GOW(hdestroy_r, vFp)
  //DATA(h_errlist, 
  //DATAB(__h_errno, 
@@ -515,7 +681,19 @@ index 4ae8ab6..51a6dde 100644
  GO(herror, vFp)
  #ifdef STATICBUILD
  //GO(host2netname, 
-@@ -1743,7 +1767,11 @@ GOW(re_set_registers, vFppupp)
+@@ -1313,7 +1345,11 @@ GO(__mbsnrtowcs_chk, LFppLLpL)
+ GO(mbsrtowcs, LFppLp)
+ GO(__mbsrtowcs_chk, LFppLpL)
+ GO(mbstowcs, LFppL)
++#ifdef ANDROID
++GOM(__mbstowcs_chk, LFEppLL)
++#else
+ GO(__mbstowcs_chk, LFppLL)
++#endif
+ GO(mbtowc, iFppL)
+ //GOM(mcheck, iFp)
+ GO(mcheck_check_all, vFv)
+@@ -1743,7 +1779,11 @@ GOW(re_set_registers, vFppupp)
  GOW(re_set_syntax, LFL)
  //DATAB(_res_hconf, 
  GO(__res_iclose, vFpi)
@@ -527,7 +705,7 @@ index 4ae8ab6..51a6dde 100644
  GO(__res_nclose, vFp)
  GO(__res_ninit, iFp)
  GO(res_nsearch, iFppiipi)
-@@ -1757,7 +1785,11 @@ GO(res_nsearch, iFppiipi)
+@@ -1757,7 +1797,11 @@ GO(res_nsearch, iFppiipi)
  #else
  GO(__res_randomid, uFv)
  #endif
