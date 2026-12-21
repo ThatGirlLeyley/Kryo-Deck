@@ -153,7 +153,7 @@ Driver plan, by order:
 Run the **Kryodeck Android APK** workflow from the Actions tab, or push a change
 under `android/`. Download the `kryodeck-apk` artifact from the run.
 
-DECKARD (phones) and Garden (handhelds) have separate build numbers in `kryodeck/builds.json`. A push raises DECKARD only. Garden keeps its number until there is a real Garden change: then run the workflow by hand and pick `garden` (or `both`). Both APKs are still built and released every run. The APK version code is still the workflow run number, so Android updates always install.
+DECKARD (phones) and Garden (handhelds) have separate build numbers in `kryodeck/builds.json`. A push raises DECKARD only. Garden keeps its number until there is a real Garden change: then run the workflow by hand and pick `garden` (or `both`). Both APKs are still built and released every run. The APK version code is still the workflow run number, so Android updates always install. For the first day with the Thor, see the [Thor day-one checklist](kryodeck/THOR-DAY-ONE.md).
 
 The workflow also publishes the APK as the **kryodeck-beta** GitHub release.
 An installed Kryodeck checks that release on start and shows an **Update now**
