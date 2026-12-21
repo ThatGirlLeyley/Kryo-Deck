@@ -117,9 +117,24 @@ jobs:
           if role and not role.isdigit():
               print("::warning::DISCORD_RELEASE_PINGS_ROLE_ID is not a numeric role ID; posting without a ping.")
               role = ""
+          # Pick the changelog section for THIS build, so an old entry is never
+          # posted as new. Sections are "## <heading>" blocks. Use the section
+          # whose heading has this build's number (e.g. "## Build 110" or
+          # "## 110 ..."). If there is none, use the newest section (the first
+          # one in the file) only when its heading has no number at all. If the
+          # newest section has a different number, post no notes.
           text = open("kryodeck/CHANGELOG.md", encoding="utf-8").read()
-          m = re.search(r"^## Build \d+\s*\n(.*?)(?=^## |\Z)", text, re.M | re.S)
-          notes = m.group(1).strip() if m else ""
+          sections = re.findall(r"^## ([^\n]*)\n(.*?)(?=^## |\Z)", text, re.M | re.S)
+          notes = ""
+          for heading, body in sections:
+              if re.search(r"\b%d\b" % int(build), heading):
+                  notes = body.strip()
+                  break
+          else:
+              if sections and not re.search(r"\d", sections[0][0]):
+                  notes = sections[0][1].strip()
+          if not notes:
+              notes = "_No changelog entry for this build yet._"
           head = (
               f"**Kryodeck build {build} is out**\n"
               "Phones: kryodeck.apk (DECKARD) - Handhelds: kryodeck-Garden.apk (Garden)\n"
