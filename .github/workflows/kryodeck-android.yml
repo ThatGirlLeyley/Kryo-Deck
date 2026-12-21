@@ -2,6 +2,7 @@
 # then publishes it as the "kryodeck-beta" GitHub release. The installed app
 # checks that release and offers the update. Run from the Actions tab or push
 # a change under android/.
+# Re-run to post the build notes with the fixed changelog picker.
 name: Kryodeck Android APK
 
 on:
