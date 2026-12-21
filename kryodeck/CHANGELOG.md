@@ -2,6 +2,12 @@
 
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
+## Crash capture in the Play log
+- Kryodeck now saves the next crash to `kryoto/crash.txt` (in the app's files) and shows it at the end of the Play log. The Play log **Copy** button copies the log and the crash together.
+- The saved text has the build, time, thread or place, the exception chain and the stack trace. Android still ends the app the normal way after a crash.
+- Errors caught in the Frost output reader and in the X11 server threads also go into the same crash file.
+- Build 115 Play log note: Wine's error lines now show, and the Frost X11 server started but no `X11: client connected` line came. Wine stopped at `wined3d.dll` failed to initialize, so it did not reach the X11 display yet.
+
 ## Frost display: Wine errors and X11 connection in the Play log
 - The build 114 Play log shows `libX11.so.6` and `libbsd.so.0` now load with no missing symbols. Wine still exits with code 5, but the quiet Play run hid Wine's own messages.
 - The Play log now shows Wine's error messages (`WINEDEBUG=err+fixme+server+process+module`) and short `X11:` lines from the Frost X11 server: server start, client connect, setup reply, first request, and any request that fails.

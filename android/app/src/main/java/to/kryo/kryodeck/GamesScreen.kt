@@ -552,10 +552,20 @@ fun GamesScreen(ctx: Context) {
         }
         if (playLogOpen) {
             var logText by remember { mutableStateOf(KryotoPlayer.lastLogText) }
+            var crashText by remember { mutableStateOf(Crash.read(ctx)) }
             LaunchedEffect(playLogOpen) {
                 while (playLogOpen) {
                     logText = KryotoPlayer.lastLogText
+                    crashText = Crash.read(ctx)
                     kotlinx.coroutines.delay(700)
+                }
+            }
+            // The Play log and, below it, the last saved crash (kryoto/crash.txt).
+            val fullText = buildString {
+                append(if (logText.isBlank()) "No log yet. Tap Play first." else logText)
+                if (crashText.isNotBlank()) {
+                    append("\n\n--- Crash (saved to ${Crash.file(ctx).path}) ---\n")
+                    append(crashText)
                 }
             }
             AlertDialog(
@@ -564,7 +574,7 @@ fun GamesScreen(ctx: Context) {
                 text = {
                     SelectionContainer {
                         Text(
-                            if (logText.isBlank()) "No log yet. Tap Play first." else logText,
+                            fullText,
                             fontSize = 10.sp,
                             fontFamily = FontFamily.Monospace,
                             modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
@@ -575,7 +585,7 @@ fun GamesScreen(ctx: Context) {
                     TextButton(onClick = {
                         try {
                             val cb = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            cb.setPrimaryClip(ClipData.newPlainText("Kryodeck play log", KryotoPlayer.lastLogText))
+                            cb.setPrimaryClip(ClipData.newPlainText("Kryodeck play log", fullText))
                         } catch (_: Exception) {}
                     }) { Text("Copy") }
                 },

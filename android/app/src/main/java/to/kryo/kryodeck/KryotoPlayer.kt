@@ -224,11 +224,15 @@ object KryotoPlayer : GamePlayer {
                             appendLog(sb, line)
                         }
                     }
-                } catch (_: Exception) {}
+                } catch (e: Throwable) {
+                    Crash.record("Frost output reader", e)
+                }
                 try {
                     val code = p.waitFor()
                     appendLog(sb, "[process exited with code $code]")
-                } catch (_: Exception) {}
+                } catch (e: Throwable) {
+                    Crash.record("Frost process waiter", e)
+                }
                 if (running === p) {
                     running = null
                     runningGame = null
@@ -238,7 +242,8 @@ object KryotoPlayer : GamePlayer {
                 }
             }.start()
             null
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
+            Crash.record("Frost start", e)
             X11Server.trace = null
             X11Server.stop()
             "Could not start Frost: ${e.message ?: e.javaClass.simpleName}"

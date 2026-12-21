@@ -246,15 +246,18 @@ object X11Server {
                     if (c.seq == 1) note("first request: opcode $op")
                     try {
                         handle(c, op, arg, ByteBuffer.wrap(body).order(order))
-                    } catch (e: Exception) {
+                    } catch (e: Throwable) {
                         // A malformed request must not kill the connection.
                         note("request opcode $op failed: ${e.javaClass.simpleName}")
+                        Crash.record("X11 request opcode $op", e)
                         sendError(c, 16, 0, op) // BadLength
                     }
                     c.out.flush()
                 }
             }
-        } catch (_: Exception) {
+        } catch (e: Throwable) {
+            // Save it for the Play log instead of losing it on this thread.
+            Crash.record("X11 server client", e)
         } finally {
             if (client != null) note("client disconnected")
             synchronized(lock) {

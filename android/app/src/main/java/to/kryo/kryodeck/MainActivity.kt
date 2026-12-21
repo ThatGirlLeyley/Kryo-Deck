@@ -72,6 +72,8 @@ import java.io.File
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Save the next crash to kryoto/crash.txt so it shows in the Play log.
+        Crash.install(applicationContext)
         setContent { App() }
     }
 
