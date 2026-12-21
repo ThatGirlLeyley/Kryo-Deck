@@ -90,10 +90,10 @@ jobs:
             --notes-file android/out/release-notes.md
 
       # Posts this build (with its changelog section) to the Kryodeck release
-      # channel in Discord and pings the Release pings role. Add these GitHub
+      # channel in Discord and pings the tester role. Add these GitHub
       # Actions secrets (Settings > Secrets and variables > Actions):
       #   DISCORD_WEBHOOK_KRYODECK          - webhook URL of the Kryodeck release channel (required to post)
-      #   DISCORD_RELEASE_PINGS_ROLE_ID     - numeric ID of the Release pings role (optional; no ping without it)
+      #   DISCORD_TESTER_ROLE_ID            - numeric ID of the tester role (optional; no ping without it)
       # If the webhook secret is missing, the step prints a notice and the build
       # still passes. If Discord refuses the post, the step warns and the build
       # still passes (the release is already published).
@@ -101,7 +101,7 @@ jobs:
         working-directory: .
         env:
           WEBHOOK: ${{ secrets.DISCORD_WEBHOOK_KRYODECK }}
-          ROLE_ID: ${{ secrets.DISCORD_RELEASE_PINGS_ROLE_ID }}
+          ROLE_ID: ${{ secrets.DISCORD_TESTER_ROLE_ID }}
           BUILD: ${{ github.run_number }}
           RELEASE_URL: ${{ github.server_url }}/${{ github.repository }}/releases/tag/kryodeck-beta
         run: |
@@ -114,8 +114,10 @@ jobs:
 
           webhook, role, build, url = sys.argv[1:5]
           role = role.strip()
-          if role and not role.isdigit():
-              print("::warning::DISCORD_RELEASE_PINGS_ROLE_ID is not a numeric role ID; posting without a ping.")
+          if not role:
+              print("::notice::DISCORD_TESTER_ROLE_ID is not set; posting without a ping.")
+          elif not role.isdigit():
+              print("::warning::DISCORD_TESTER_ROLE_ID is not a numeric role ID; posting without a ping.")
               role = ""
           # Pick the changelog section for THIS build, so an old entry is never
           # posted as new. Sections are "## <heading>" blocks. Use the section
