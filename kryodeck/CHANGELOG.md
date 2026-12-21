@@ -2,6 +2,13 @@
 
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
+## X display libraries for Frost
+- Frost now carries the x86_64 X11 libraries that Wine's X11 driver (`winex11.so`) loads: `libX11.so.6`, `libXext.so.6`, and the libxcb chain they need (`libxcb.so.1`, `libXau.so.6`, `libXdmcp.so.6`, `libbsd.so.0`, `libmd.so.0`). They are unmodified Ubuntu 24.04 amd64 files, in `x64libs` in the APK and copied to `x64/lib` like the FreeType files.
+- Box64 emulates them (`BOX64_EMULATED_LIBS`), so the x86_64 copies load instead of the phone's own libraries.
+- `X64_REV` is now 3, so the phone replaces the old `x64/lib` files with the new set on the next start.
+- This alone does not open a window yet. The app still needs an X11 server, `DISPLAY` set to its socket, a view that draws the X windows, and touch and key input (see the Roadmap).
+- Licenses: libX11, libXext, libxcb, libXau and libXdmcp are MIT/X11-style; libbsd and libmd are BSD-style/ISC, permissive and not GPL, but not on the current four-license list. Details in `THIRD_PARTY_NOTICES.md`.
+
 ## Build 109
 - Removed `libresolv.so.2` and `libdbus-1.so.3` (and the D-Bus chain: systemd, cap, gcrypt, gpg-error, lz4, lzma, zstd) again. The build 108 Play log showed `libresolv.so.2` needs glibc-private symbols of `libc.so.6`, and `libgpg-error.so.0` needs gettext calls (`bindtextdomain`, `dcgettext`) that Box64's wrapped Android libc does not have. Wine's Unix modules only load D-Bus and the resolver on demand (mountmgr, winebth, dnsapi), so they are not needed to start.
 - Frost now ships only FreeType and its dependencies for fonts (`libfreetype.so.6`, `libpng16.so.16`, `libz.so.1`, `libbz2.so.1.0`, `libbrotlidec.so.1`, `libbrotlicommon.so.1`). Wine's `win32u.so` and `dwrite.so` load FreeType, and the build 108 log showed no errors for these files.
@@ -22,11 +29,11 @@ Newest first. This file also appears at the bottom of each beta release on GitHu
 - Before that date, keep working on Frost for 9 Kings on the Pixel 8a (display, DXVK, Vulkan driver) and on the to-do items below.
 
 ### Frost graphics plan (Pixel 8a, in this order)
-- Step 1, display (build 110): bundle an X11 server in the app and use Wine's X11 driver (`winex11.drv`). Add the x86_64 X11 libraries it needs (`libX11.so.6`, `libXext.so.6` and the libxcb files, all MIT) to `x64libs`, emulated by Box64. Set `DISPLAY` to a local socket, draw the X windows in an app view, and send touch and key input. Winlator's X server is LGPL-2.1 today (older copies MIT); our own would be Apache-2.0. Goal: 9 Kings opens a window.
+- Step 1, display (in progress): bundle an X11 server in the app and use Wine's X11 driver (`winex11.drv`). The x86_64 X11 libraries it needs are in `x64libs` now (see the top entry). Set `DISPLAY` to a local socket, draw the X windows in an app view, and send touch and key input. Winlator's X server is LGPL-2.1 today (older copies MIT); our own would be Apache-2.0. Goal: 9 Kings opens a window.
   - Backup for display: Wayland inside the app (`winewayland.drv` plus a compositor). Licence is clean (MIT), but the cost is high (native ARM compositor, xkb and Wayland libraries). Only if X11 blocks Vulkan output.
   - Not an option: `wineandroid.drv`. It needs Wine built as an Android app with JNI, not the glibc Linux Wine that Box64 runs, and it has no Vulkan support (no DXVK).
-- Step 2, DXVK and Vulkan (build 111): ship the DXVK Windows DLLs from the upstream release (zlib, allowed). Try DXVK 1.10.3 first (needs Vulkan 1.1), then 2.x (needs Vulkan 1.3). DXVK goes through Wine's `winevulkan` to `libvulkan.so.1`. Use the phone's own Vulkan driver through Box64's wrapped `libvulkan.so.1` (native ARM driver; not shipped by us, so no licence issue). Add a small Vulkan bridge that turns Wine's X11 surface into an Android surface: Android drivers only offer `VK_KHR_android_surface`, and Wine asks for an X11 surface. Without the bridge DXVK finds the driver but shows no frame.
-- Step 3, own Vulkan driver (build 112, only if the phone driver is not enough): the Pixel 8a has a Mali-G715 GPU (Google Tensor G3), so Turnip does not run on it. PanVK (Mesa, MIT, allowed) is the Mali driver; it needs a glibc build for our layer or a build from Mesa source. Turnip (Mesa, MIT) is for Adreno, so it is the driver for the Thor (Snapdragon): build it from upstream Mesa with our own script and no GPL patches. The GPL-3.0 Turnip packs stay out (see the to-do below).
+- Step 2, DXVK and Vulkan (next): ship the DXVK Windows DLLs from the upstream release (zlib, allowed). Try DXVK 1.10.3 first (needs Vulkan 1.1), then 2.x (needs Vulkan 1.3). DXVK goes through Wine's `winevulkan` to `libvulkan.so.1`. Use the phone's own Vulkan driver through Box64's wrapped `libvulkan.so.1` (native ARM driver; not shipped by us, so no licence issue). Add a small Vulkan bridge that turns Wine's X11 surface into an Android surface: Android drivers only offer `VK_KHR_android_surface`, and Wine asks for an X11 surface. Without the bridge DXVK finds the driver but shows no frame.
+- Step 3, own Vulkan driver (only if the phone driver is not enough): the Pixel 8a has a Mali-G715 GPU (Google Tensor G3), so Turnip does not run on it. PanVK (Mesa, MIT, allowed) is the Mali driver; it needs a glibc build for our layer or a build from Mesa source. Turnip (Mesa, MIT) is for Adreno, so it is the driver for the Thor (Snapdragon): build it from upstream Mesa with our own script and no GPL patches. The GPL-3.0 Turnip packs stay out (see the to-do below).
 - After Frost opens 9 Kings: remove the temporary Details, Play log and debug UI, bring back the Cleaner tab, and test more games.
 
 ## To-do (future updates)

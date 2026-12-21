@@ -86,6 +86,29 @@ neither, so those libraries could not load.
 - Source packages and copyright files: https://packages.ubuntu.com/noble/ (names and versions above)
 - License texts: each package's `/usr/share/doc/<package>/copyright`
 
+# x86_64 X11 libraries for SNOW (winex11.drv)
+
+Wine's X11 driver (`winex11.so`) loads `libX11.so.6` and `libXext.so.6`. Frost
+carries these unmodified Ubuntu 24.04 (noble) amd64 libraries in the same
+`x64libs/` APK folder and tells Box64 to emulate them (`BOX64_EMULATED_LIBS`),
+with the glibc runtime above as their only libc dependency.
+
+- `libX11.so.6` - `libx11-6` 2:1.8.7-1ubuntu0.1, MIT/X11-style (X.Org) license. Needs `libxcb.so.1`, `libc.so.6`.
+- `libXext.so.6` - `libxext6` 2:1.3.4-1build2, MIT/X11-style license. Needs `libX11.so.6`, `libc.so.6`.
+- `libxcb.so.1` - `libxcb1` 1.15-1ubuntu2, MIT license. Needs `libXau.so.6`, `libXdmcp.so.6`, `libc.so.6`.
+- `libXau.so.6` - `libxau6` 1:1.0.9-1build6, MIT license. Needs `libc.so.6`.
+- `libXdmcp.so.6` - `libxdmcp6` 1:1.1.3-0ubuntu6, MIT license. Needs `libbsd.so.0`, `libc.so.6`.
+- `libbsd.so.0` - `libbsd0` 0.12.1-1build1.1, BSD-2-Clause / BSD-3-Clause / ISC (permissive). Needs `libmd.so.0`, `libc.so.6`.
+- `libmd.so.0` - `libmd0` 1.1.0-2build1.1, BSD-2-Clause / BSD-3-Clause / ISC / Beerware / public domain (permissive). Needs `libc.so.6`.
+
+All are runtime libraries used unmodified as separate shared libraries; no GPL
+option is used. MIT is on the Kryodeck allowed list. The permissive BSD and
+ISC licenses (libbsd, libmd) are not on the current list (MIT, zlib,
+LGPL-2.1, Apache-2.0); see the changelog to-do.
+
+- Source packages and copyright files: https://packages.ubuntu.com/noble/ (names and versions above)
+- License texts: each package's `/usr/share/doc/<package>/copyright`
+
 # SNOW (Wine)
 
 SNOW (Software Not On Windows) is Frost's name for its Wine layer. It carries

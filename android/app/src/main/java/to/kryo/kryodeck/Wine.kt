@@ -20,9 +20,10 @@ import java.util.zip.ZipInputStream
  *
  * Assets:
  *   hello-dyn.x86_64     - Kryodeck's own tiny dynamic x86_64 test program
- *   x64libs/             - x86_64 glibc runtime (LGPL-2.1+, from Ubuntu 24.04) and
- *                          FreeType with its dependencies (fonts), unmodified
- *                          from Ubuntu 24.04
+ *   x64libs/             - x86_64 glibc runtime (LGPL-2.1+, from Ubuntu 24.04),
+ *                          FreeType with its dependencies (fonts), and the X11
+ *                          libraries Wine's winex11.drv needs (display), all
+ *                          unmodified from Ubuntu 24.04
  */
 object Wine {
     const val MIN_API = Box64.MIN_API
@@ -38,17 +39,25 @@ object Wine {
         "libfreetype.so.6", "libpng16.so.16", "libz.so.1", "libbz2.so.1.0",
         "libbrotlidec.so.1", "libbrotlicommon.so.1",
     )
+    // X11 libraries for Wine's X11 driver (winex11.so loads libX11.so.6 and
+    // libXext.so.6; libX11 needs libxcb.so.1, and libxcb needs libXau.so.6 and
+    // libXdmcp.so.6, which needs libbsd.so.0 -> libmd.so.0). Display needs an
+    // X11 server in the app and DISPLAY set; see the changelog Roadmap.
+    private val X11_LIBS = listOf(
+        "libX11.so.6", "libXext.so.6", "libxcb.so.1", "libXau.so.6",
+        "libXdmcp.so.6", "libbsd.so.0", "libmd.so.0",
+    )
     private val LIBS = listOf(
         "ld-linux-x86-64.so.2", "libc.so.6", "libm.so.6", "libdl.so.2",
         "libpthread.so.0", "librt.so.1", "libgcc_s.so.1",
-    ) + FREETYPE_LIBS
+    ) + FREETYPE_LIBS + X11_LIBS
 
     // Box64 has native (Android) wrappers for some of these names, but Android has no
     // such libraries. These names make Box64 use the x86_64 copies in libDir instead.
-    private val EMULATED_LIBS = FREETYPE_LIBS
+    private val EMULATED_LIBS = FREETYPE_LIBS + X11_LIBS
 
     // Bump when the x64libs set changes, so the phone removes old files and copies the new set.
-    private const val X64_REV = "2"
+    private const val X64_REV = "3"
     private const val OK_MARK = "KRYODECK GLIBC TEST OK"
 
     /** Runtime folder for the x86_64 Linux layer: filesDir/kryoto/runtime/x64. */
@@ -300,8 +309,8 @@ object Wine {
         // libgcc_s.so.1. Box64 takes the x86_64 one from our x64 lib
         // folder, so it must be in BOX64_LD_LIBRARY_PATH.
         env["BOX64_LD_LIBRARY_PATH"] = libDir(ctx).absolutePath
-        // FreeType, D-Bus, the resolver and their deps are x86_64 libraries from
-        // our x64 lib folder, not Android libraries. Box64 emulates them.
+        // FreeType and X11 with their deps are x86_64 libraries from our x64 lib
+        // folder, not Android libraries. Box64 emulates them.
         env["BOX64_EMULATED_LIBS"] = EMULATED_LIBS.joinToString(":")
         return env
     }
