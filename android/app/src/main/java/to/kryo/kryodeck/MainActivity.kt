@@ -35,6 +35,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
@@ -340,13 +341,22 @@ fun MainScreen(
     var updateMsg by remember { mutableStateOf<String?>(null) }
     var updateError by remember { mutableStateOf<String?>(null) }
     var downloadedApk by remember { mutableStateOf<File?>(null) }
+    // Update download progress (0..1, or -1 if the server gave no size), shown
+    // as a bar in the update card while the APK downloads.
+    var updateDownloading by remember { mutableStateOf(false) }
+    var updateProgress by remember { mutableStateOf(-1f) }
+    var updateDone by remember { mutableStateOf(0L) }
+    var updateTotal by remember { mutableStateOf(-1L) }
     val buildNumber = remember { BuildConfig.BUILD_NUMBER }
     LaunchedEffect(Unit) { update = Updater.check(ctx) }
     LaunchedEffect(Unit) {
         while (true) {
             updateError = Updater.lastError
             downloadedApk = Updater.downloaded
-            delay(1000)
+            updateProgress = Updater.downloadProgress
+            updateDone = Updater.downloadDone
+            updateTotal = Updater.downloadTotal
+            delay(250)
         }
     }
     val checkUpdate: () -> Unit = {
@@ -363,7 +373,9 @@ fun MainScreen(
                 // Only this build's own codename: DECKARD updates over the standard
                 // build or DECKARD, Garden over the standard build or Garden.
                 updateMsg = "Downloading build ${found.buildNumber} (${BuildConfig.DRIVER_CODENAME})..."
+                updateDownloading = true
                 updateMsg = Updater.downloadAndInstall(ctx, found)
+                updateDownloading = false
             }
         }
     }
@@ -429,6 +441,24 @@ fun MainScreen(
                             updateError ?: updateMsg ?: "Ready to update (${BuildConfig.DRIVER_CODENAME})",
                             color = if (updateError != null) Color(0xFFFF6B6B) else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        if (updateDownloading) {
+                            Spacer(Modifier.height(6.dp))
+                            if (updateProgress >= 0f) {
+                                LinearProgressIndicator(
+                                    progress = { updateProgress },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            } else {
+                                LinearProgressIndicator(Modifier.fillMaxWidth())
+                            }
+                            val pct = if (updateProgress >= 0f) "${(updateProgress * 100).toInt()}% downloaded" else "Downloading..."
+                            val size = if (updateTotal > 0) " (${formatBytes(updateDone)} of ${formatBytes(updateTotal)})" else ""
+                            Text(
+                                pct + size,
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                     Button(onClick = askInstall) { Text("Update now") }
                 }

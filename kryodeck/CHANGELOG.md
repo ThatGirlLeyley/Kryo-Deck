@@ -2,6 +2,11 @@
 
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
+## Update download progress bar
+- The update card now shows a progress bar while the update APK downloads. It shows the percent and, when GitHub gives the file size, the downloaded size and total size (for example `45% downloaded (12.1 MB of 27.0 MB)`).
+- If GitHub gives no file size, the bar moves without a percent.
+- The download now reads the file in chunks, so the bar can update while it runs. A non-200 answer now says `Download failed: HTTP <code>`.
+
 ## Garden number changes only for Garden work
 - Push builds now raise only the DECKARD number. Garden keeps its number until there is a real Garden change.
 - When a Garden change lands, run the workflow by hand and pick `garden` (or `both`). Both APKs are still built and released every run.

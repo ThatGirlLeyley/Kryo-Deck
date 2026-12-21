@@ -42,6 +42,21 @@ object Updater {
     @Volatile
     var downloaded: File? = null
 
+    /** Update download progress from 0 to 1, or -1 when no download is running. */
+    @Volatile
+    var downloadProgress: Float = -1f
+        private set
+
+    /** Bytes received so far in the running update download. */
+    @Volatile
+    var downloadDone: Long = 0L
+        private set
+
+    /** Total bytes of the running update download, or -1 if the server did not say. */
+    @Volatile
+    var downloadTotal: Long = -1L
+        private set
+
     suspend fun check(ctx: Context): Info? = withContext(Dispatchers.IO) {
         try {
             val conn = (URL(RELEASE).openConnection() as HttpURLConnection).apply {
@@ -96,6 +111,17 @@ object Updater {
     }
 
     suspend fun downloadAndInstall(ctx: Context, info: Info): String = withContext(Dispatchers.IO) {
+        downloadProgress = -1f
+        downloadDone = 0L
+        downloadTotal = -1L
+        try {
+            downloadAndInstallInner(ctx, info)
+        } finally {
+            downloadProgress = -1f
+        }
+    }
+
+    private fun downloadAndInstallInner(ctx: Context, info: Info): String {
         lastError = null
         val apk = File(ctx.cacheDir, "kryodeck-update.apk")
         try {
@@ -106,18 +132,40 @@ object Updater {
             ) {
                 val msg = "Download failed: the update link is not from GitHub."
                 lastError = msg
-                return@withContext msg
+                return msg
             }
             val conn = (URL(info.apkUrl).openConnection() as HttpURLConnection).apply {
                 connectTimeout = 15000
                 readTimeout = 60000
                 setRequestProperty("User-Agent", "Kryodeck")
             }
-            conn.inputStream.use { input -> apk.outputStream().use { input.copyTo(it) } }
+            val total = conn.contentLengthLong
+            downloadTotal = total
+            downloadProgress = if (total > 0) 0f else -1f
+            val msg = if (conn.responseCode != 200) "Download failed: HTTP ${conn.responseCode}" else null
+            if (msg != null) {
+                lastError = msg
+                return msg
+            }
+            conn.inputStream.use { input ->
+                apk.outputStream().use { out ->
+                    val buf = ByteArray(64 * 1024)
+                    var done = 0L
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        out.write(buf, 0, n)
+                        done += n
+                        downloadDone = done
+                        if (total > 0) downloadProgress = (done.toFloat() / total).coerceIn(0f, 1f)
+                    }
+                }
+            }
+            if (total > 0) downloadProgress = 1f
         } catch (e: Exception) {
             val msg = "Download failed: ${e.message ?: e.javaClass.simpleName}"
             lastError = msg
-            return@withContext msg
+            return msg
         }
         downloaded = apk
 
