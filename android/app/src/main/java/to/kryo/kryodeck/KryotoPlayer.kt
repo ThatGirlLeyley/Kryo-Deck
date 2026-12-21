@@ -51,7 +51,7 @@ object KryotoPlayer : GamePlayer {
     var runningGame: String? = null
         private set
 
-    // Temporary: last Play command and the last 12000 characters of output from
+    // Temporary: last Play command and the last 40000 characters of output from
     // Box64/Wine, shown by the "Play log" button on the Games tab.
     @Volatile
     var lastLogText: String = ""
@@ -62,7 +62,7 @@ object KryotoPlayer : GamePlayer {
     private fun appendLog(sb: StringBuilder, line: String) {
         synchronized(logLock) {
             sb.append(line).append('\n')
-            if (sb.length > 12000) sb.delete(0, sb.length - 12000)
+            if (sb.length > 40000) sb.delete(0, sb.length - 40000)
             lastLogText = sb.toString()
         }
     }
@@ -197,9 +197,14 @@ object KryotoPlayer : GamePlayer {
             env["WINEPREFIX"] = prefix.path
             env["BOX64_PRESET"] = settings.box64
             env["KRYODECK_DRIVER"] = settings.graphicsDriver
-            // Temporary phone-test log: Wine's own error lines, so the Play log
-            // shows why Wine stops (the normal quiet setting hides them).
-            env["WINEDEBUG"] = "err+fixme+server+process+module"
+            // Temporary phone-test log: Wine's error lines and load details, so
+            // the Play log shows why wined3d.dll stops before the game starts.
+            env["WINEDEBUG"] = "err+fixme+warn+loaddll+module+wined3d+dxgi+d3d+x11drv+vulkan+seh+tid+server+process"
+            // Box64 details for the same run: show failed symbol lookups (for
+            // example libGL, libvulkan) and a backtrace if a native signal happens.
+            env["BOX64_DLSYM_ERROR"] = "1"
+            env["BOX64_SHOWBT"] = "1"
+            env["BOX64_SHOWSEGV"] = "1"
             // The same command Test SNOW runs: Box64 runs Wine, Wine runs the exe.
             val cmd = listOf(lib.absolutePath, wine.absolutePath, exe.absolutePath)
             val pb = ProcessBuilder(cmd)

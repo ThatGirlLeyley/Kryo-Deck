@@ -475,14 +475,29 @@ object Wine {
             return@withContext "Could not copy the Windows test program out of the APK: ${e.message ?: e.javaClass.simpleName}"
         }
         val home = rootDir(ctx)
-        return@withContext try {
+        // Start the Frost X11 server for the test and show its trace in the result,
+        // so we can see if Wine's X11 driver connects to it.
+        val x11Trace = java.util.Collections.synchronizedList(ArrayList<String>())
+        X11Server.trace = { line -> x11Trace.add(line) }
+        val wasRunning = X11Server.running
+        if (!wasRunning) {
+            X11Server.start(1280, 720)?.let { e ->
+                x11Trace.add("X11: server did not start: $e")
+            }
+        }
+        fun x11Section(): String {
+            val lines = synchronized(x11Trace) { x11Trace.toList() }
+            return "--- X11 server trace (${lines.size} lines) ---\n" +
+                (if (lines.isEmpty()) "(no X11 trace)" else lines.joinToString("\n"))
+        }
+        try {
             // Debug log: run the wineserver call-skip probes first, then the normal run.
             val probe = if (debug) runWineserverProbes(ctx, lib, exe, prefix) + "\n" else ""
             val r = runSnowOnce(lib, wine, exe, prefix, home, snowEnv(ctx, debug), 300, 400000)
             val pageSize = try { android.system.Os.sysconf(android.system.OsConstants._SC_PAGESIZE) } catch (_: Exception) { 0L }
             if (r.timedOut) {
                 return@withContext "FAILED: SNOW test timed out after 300 seconds (first start makes the Windows prefix).\n" +
-                    probe + snowShowLines(r.text, debug)
+                    probe + snowShowLines(r.text, debug) + "\n" + x11Section()
             }
             val header = when {
                 r.ok -> "OK: SNOW runs a Windows program\npage size: $pageSize\nexit ${r.exit}"
@@ -492,9 +507,12 @@ object Wine {
             }
             val body = if (debug) probe + "--- normal run (unpatched wineserver) ---\n" + snowShowLines(r.text, debug)
                 else snowShowLines(r.text, debug)
-            "$header\n$body"
+            "$header\n$body\n" + x11Section()
         } catch (e: Exception) {
-            "Could not start SNOW: ${e.message ?: e.javaClass.simpleName}"
+            "Could not start SNOW: ${e.message ?: e.javaClass.simpleName}\n" + x11Section()
+        } finally {
+            X11Server.trace = null
+            if (!wasRunning) X11Server.stop()
         }
     }
 }
