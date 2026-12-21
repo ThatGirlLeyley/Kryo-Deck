@@ -2,6 +2,13 @@
 
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
+## Frost display: small X server
+- Frost now has a small X11 server inside the app (`X11Server.kt`, Kryodeck's own code). It listens on `127.0.0.1:6000` (display `:0` over TCP). It answers the core X11 requests Wine's X11 driver (`winex11.drv`) needs to open a display, create and map a window, set properties and draw pixels: connection setup, atoms, properties, windows, GCs, pixmaps, `PutImage`, `CopyArea`, rectangle and line drawing, colors. No extension is offered (no MIT-SHM, RENDER, XKB and so on), and there is no input yet.
+- `DISPLAY` is now set to `127.0.0.1:0` in `snowEnv`, so Wine's X11 driver has a display.
+- Play starts the server at the container's screen size (1280x720 by default) before Wine starts. It stops when the game exits or when Stop is tapped.
+- The Games tab has a new **Display** button next to Play log. It opens a dialog that shows the server's picture (an app view over the server's bitmap) and updates while the game draws.
+- Still missing for 9 Kings to show a window: touch and key input, and the test on the phone. This build is not tested on ARM yet.
+
 ## X display libraries for Frost
 - Frost now carries the x86_64 X11 libraries that Wine's X11 driver (`winex11.so`) loads: `libX11.so.6`, `libXext.so.6`, and the libxcb chain they need (`libxcb.so.1`, `libXau.so.6`, `libXdmcp.so.6`, `libbsd.so.0`, `libmd.so.0`). They are unmodified Ubuntu 24.04 amd64 files, in `x64libs` in the APK and copied to `x64/lib` like the FreeType files.
 - Box64 emulates them (`BOX64_EMULATED_LIBS`), so the x86_64 copies load instead of the phone's own libraries.
@@ -29,7 +36,7 @@ Newest first. This file also appears at the bottom of each beta release on GitHu
 - Before that date, keep working on Frost for 9 Kings on the Pixel 8a (display, DXVK, Vulkan driver) and on the to-do items below.
 
 ### Frost graphics plan (Pixel 8a, in this order)
-- Step 1, display (in progress): bundle an X11 server in the app and use Wine's X11 driver (`winex11.drv`). The x86_64 X11 libraries it needs are in `x64libs` now (see the top entry). Set `DISPLAY` to a local socket, draw the X windows in an app view, and send touch and key input. Winlator's X server is LGPL-2.1 today (older copies MIT); our own would be Apache-2.0. Goal: 9 Kings opens a window.
+- Step 1, display (in progress): use Wine's X11 driver (`winex11.drv`) with a small X11 server in the app (own code, Apache-2.0). Done: the x86_64 X11 libraries are in `x64libs`, `X11Server` listens on `127.0.0.1:6000`, `DISPLAY` is set, and the Games tab shows the picture (Display button). Next: touch and key input, then the phone test. Goal: 9 Kings opens a window.
   - Backup for display: Wayland inside the app (`winewayland.drv` plus a compositor). Licence is clean (MIT), but the cost is high (native ARM compositor, xkb and Wayland libraries). Only if X11 blocks Vulkan output.
   - Not an option: `wineandroid.drv`. It needs Wine built as an Android app with JNI, not the glibc Linux Wine that Box64 runs, and it has no Vulkan support (no DXVK).
 - Step 2, DXVK and Vulkan (next): ship the DXVK Windows DLLs from the upstream release (zlib, allowed). Try DXVK 1.10.3 first (needs Vulkan 1.1), then 2.x (needs Vulkan 1.3). DXVK goes through Wine's `winevulkan` to `libvulkan.so.1`. Use the phone's own Vulkan driver through Box64's wrapped `libvulkan.so.1` (native ARM driver; not shipped by us, so no licence issue). Add a small Vulkan bridge that turns Wine's X11 surface into an Android surface: Android drivers only offer `VK_KHR_android_surface`, and Wine asks for an X11 surface. Without the bridge DXVK finds the driver but shows no frame.

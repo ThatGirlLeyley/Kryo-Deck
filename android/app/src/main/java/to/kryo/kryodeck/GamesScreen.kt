@@ -91,6 +91,8 @@ fun GamesScreen(ctx: Context) {
     var playMsg by remember { mutableStateOf<String?>(null) }
     // Temporary: the Play log dialog (last Box64/Wine command and output).
     var playLogOpen by remember { mutableStateOf(false) }
+    // Frost's X11 display (the small X11 server's picture).
+    var displayOpen by remember { mutableStateOf(false) }
 
     // kryo.to account
     var signedIn by remember { mutableStateOf(KryotoAccount.isSignedIn(ctx)) }
@@ -535,7 +537,18 @@ fun GamesScreen(ctx: Context) {
                     modifier = Modifier.weight(1f).padding(bottom = 4.dp),
                 )
                 TextButton(onClick = { playLogOpen = true }) { Text("Play log") }
+                TextButton(onClick = { displayOpen = true }) { Text("Display") }
             }
+        }
+        if (displayOpen) {
+            AlertDialog(
+                onDismissRequest = { displayOpen = false },
+                title = { Text("Frost display (X11)") },
+                text = { FrostDisplay(Modifier.fillMaxWidth()) },
+                confirmButton = {
+                    TextButton(onClick = { displayOpen = false }) { Text("Close") }
+                },
+            )
         }
         if (playLogOpen) {
             var logText by remember { mutableStateOf(KryotoPlayer.lastLogText) }

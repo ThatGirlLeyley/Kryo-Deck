@@ -177,6 +177,10 @@ object KryotoPlayer : GamePlayer {
             File(prefix, "dosdevices").mkdirs()
             File(prefix, "ktmp").mkdirs()
             Wine.killStaleWine()
+            // Start the Frost X11 display at the container's screen size before Wine.
+            val sw = settings.screenSize.substringBefore('x').toIntOrNull()?.coerceIn(320, 1920) ?: 1280
+            val sh = settings.screenSize.substringAfter('x', "720").substringBefore('x').toIntOrNull()?.coerceIn(240, 1080) ?: 720
+            X11Server.start(sw, sh)?.let { return@withContext "Could not start the Frost X11 display: $it" }
             val env = HashMap(Wine.snowEnv(ctx, debug = false))
             env["WINEPREFIX"] = prefix.path
             env["BOX64_PRESET"] = settings.box64
@@ -216,10 +220,13 @@ object KryotoPlayer : GamePlayer {
                 if (running === p) {
                     running = null
                     runningGame = null
+                    // The game is gone: close its X11 display too.
+                    X11Server.stop()
                 }
             }.start()
             null
         } catch (e: Exception) {
+            X11Server.stop()
             "Could not start Frost: ${e.message ?: e.javaClass.simpleName}"
         } finally {
             starting = false
@@ -236,6 +243,7 @@ object KryotoPlayer : GamePlayer {
             }
             // Wine keeps the game in wineserver, so end the leftover Wine processes too.
             Wine.killStaleWine()
+            X11Server.stop()
             running = null
             runningGame = null
             null

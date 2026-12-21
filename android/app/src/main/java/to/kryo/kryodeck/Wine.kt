@@ -296,6 +296,8 @@ object Wine {
         env["WINEPREFIX"] = prefix.absolutePath
         env["WINEDEBUG"] = if (debug) "err+fixme+server+process+module" else "-all"
         env["WINEDLLOVERRIDES"] = "winemenubuilder.exe=d;mscoree,mshtml="
+        // Frost's small X11 server (X11Server), display ":0" over TCP on loopback.
+        env["DISPLAY"] = X11Server.DISPLAY
         env["BOX64_LOG"] = if (debug) "1" else "0"
         env["BOX64_NOBANNER"] = "1"
         if (debug) {
