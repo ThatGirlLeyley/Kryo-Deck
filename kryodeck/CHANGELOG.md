@@ -2,6 +2,11 @@
 
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
+## Frost display: Wine errors and X11 connection in the Play log
+- The build 114 Play log shows `libX11.so.6` and `libbsd.so.0` now load with no missing symbols. Wine still exits with code 5, but the quiet Play run hid Wine's own messages.
+- The Play log now shows Wine's error messages (`WINEDEBUG=err+fixme+server+process+module`) and short `X11:` lines from the Frost X11 server: server start, client connect, setup reply, first request, and any request that fails.
+- This is a temporary test log; it goes back to quiet after the X11 display works.
+
 ## Frost display: glibc symbols for X11 libraries
 - The build 112 Play log showed Box64 could not load `libX11.so.6` and `libbsd.so.0`: the x86_64 glibc libraries need a few glibc functions that Android's libc does not have (`__fdelt_chk`, `__mbstowcs_chk`, `__explicit_bzero_chk`, `fopencookie`). Without `libX11`, Wine's X11 driver could not start its display connection, so the game exited with code 5.
 - Box64 now has Android versions of these four functions in its wrapped libc: `__fdelt_chk` (the `fd_set` bounds check), `__mbstowcs_chk` and `__explicit_bzero_chk` (the fortified forms of `mbstowcs` and `explicit_bzero`), and `fopencookie` (built on Android's `funopen64`). This is in `android/box64/android.patch`; `libbox64.so` is rebuilt from the same Box64 commit (`14bc474`) with NDK r27c.

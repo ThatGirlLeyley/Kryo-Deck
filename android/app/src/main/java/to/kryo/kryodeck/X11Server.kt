@@ -55,6 +55,15 @@ object X11Server {
     var running = false
         private set
 
+    // Temporary: one-line notes for the Play log, so a phone test shows if
+    // Wine connects to this server. KryotoPlayer sets this while a game runs.
+    @Volatile
+    var trace: ((String) -> Unit)? = null
+
+    private fun note(line: String) {
+        try { trace?.invoke("X11: $line") } catch (_: Exception) {}
+    }
+
     private val lock = Any()
     private var server: ServerSocket? = null
     private var screenW = 1280
@@ -152,6 +161,7 @@ object X11Server {
         server = ss
         running = true
         frameVersion++
+        note("server started on 127.0.0.1:$PORT (${screenW}x${screenH})")
         thread(name = "kryodeck-x11", isDaemon = true) {
             while (running) {
                 val s = try {
@@ -167,6 +177,7 @@ object X11Server {
 
     /** Stops the server and drops all windows and the picture. */
     fun stop() = synchronized(lock) {
+        if (running) note("server stopped")
         running = false
         try { server?.close() } catch (_: Exception) {}
         server = null
@@ -216,8 +227,10 @@ object X11Server {
                 clients.add(c)
             }
             client = c
+            note("client connected, sending setup reply")
             c.out.write(setupReply(order, screenW, screenH))
             c.out.flush()
+            note("setup reply sent")
             while (true) {
                 val rh = ByteArray(4)
                 readFully(inp, rh)
@@ -230,10 +243,12 @@ object X11Server {
                 synchronized(lock) {
                     if (!running) return
                     c.seq = (c.seq + 1) and 0xffff
+                    if (c.seq == 1) note("first request: opcode $op")
                     try {
                         handle(c, op, arg, ByteBuffer.wrap(body).order(order))
                     } catch (e: Exception) {
                         // A malformed request must not kill the connection.
+                        note("request opcode $op failed: ${e.javaClass.simpleName}")
                         sendError(c, 16, 0, op) // BadLength
                     }
                     c.out.flush()
@@ -241,6 +256,7 @@ object X11Server {
             }
         } catch (_: Exception) {
         } finally {
+            if (client != null) note("client disconnected")
             synchronized(lock) {
                 if (client != null) clients.remove(client)
             }

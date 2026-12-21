@@ -56,6 +56,16 @@ object KryotoPlayer : GamePlayer {
     @Volatile
     var lastLogText: String = ""
         private set
+    private val logLock = Any()
+
+    /** Adds one line to the Play log (also used by the X11 server trace). */
+    private fun appendLog(sb: StringBuilder, line: String) {
+        synchronized(logLock) {
+            sb.append(line).append('\n')
+            if (sb.length > 12000) sb.delete(0, sb.length - 12000)
+            lastLogText = sb.toString()
+        }
+    }
 
     fun runtimeDir(ctx: Context): File = File(File(ctx.filesDir, "kryoto"), "runtime")
     fun containersDir(ctx: Context): File = File(File(ctx.filesDir, "kryoto"), "containers")
@@ -180,52 +190,56 @@ object KryotoPlayer : GamePlayer {
             // Start the Frost X11 display at the container's screen size before Wine.
             val sw = settings.screenSize.substringBefore('x').toIntOrNull()?.coerceIn(320, 1920) ?: 1280
             val sh = settings.screenSize.substringAfter('x', "720").substringBefore('x').toIntOrNull()?.coerceIn(240, 1080) ?: 720
-            X11Server.start(sw, sh)?.let { return@withContext "Could not start the Frost X11 display: $it" }
+            val sb = StringBuilder()
+            X11Server.trace = { line -> appendLog(sb, line) }
+            X11Server.start(sw, sh)?.let { X11Server.trace = null; return@withContext "Could not start the Frost X11 display: $it" }
             val env = HashMap(Wine.snowEnv(ctx, debug = false))
             env["WINEPREFIX"] = prefix.path
             env["BOX64_PRESET"] = settings.box64
             env["KRYODECK_DRIVER"] = settings.graphicsDriver
+            // Temporary phone-test log: Wine's own error lines, so the Play log
+            // shows why Wine stops (the normal quiet setting hides them).
+            env["WINEDEBUG"] = "err+fixme+server+process+module"
             // The same command Test SNOW runs: Box64 runs Wine, Wine runs the exe.
             val cmd = listOf(lib.absolutePath, wine.absolutePath, exe.absolutePath)
             val pb = ProcessBuilder(cmd)
                 .directory(prefix)
                 .redirectErrorStream(true)
             pb.environment().putAll(env)
-            lastLogText = "Command: ${cmd.joinToString(" ")}\n" +
-                "Folder: ${prefix.path}\n" +
-                "Exe: ${exe.path}\n" +
-                "Wine: $wine\nStarting...\n"
+            appendLog(sb, "Command: ${cmd.joinToString(" ")}")
+            appendLog(sb, "Folder: ${prefix.path}")
+            appendLog(sb, "Exe: ${exe.path}")
+            appendLog(sb, "Wine: $wine")
+            appendLog(sb, "Starting...")
             val p = pb.start()
             runningGame = game.title
             running = p
             // Watch it in the background: keep the output in lastLogText, and
             // clear runningGame when the game exits.
             Thread {
-                val sb = StringBuilder(lastLogText)
                 try {
                     p.inputStream.bufferedReader().use { r ->
                         while (true) {
                             val line = r.readLine() ?: break
-                            sb.append(line).append('\n')
-                            if (sb.length > 12000) sb.delete(0, sb.length - 12000)
-                            lastLogText = sb.toString()
+                            appendLog(sb, line)
                         }
                     }
                 } catch (_: Exception) {}
                 try {
                     val code = p.waitFor()
-                    sb.append("[process exited with code $code]\n")
+                    appendLog(sb, "[process exited with code $code]")
                 } catch (_: Exception) {}
-                lastLogText = sb.toString()
                 if (running === p) {
                     running = null
                     runningGame = null
                     // The game is gone: close its X11 display too.
+                    X11Server.trace = null
                     X11Server.stop()
                 }
             }.start()
             null
         } catch (e: Exception) {
+            X11Server.trace = null
             X11Server.stop()
             "Could not start Frost: ${e.message ?: e.javaClass.simpleName}"
         } finally {
@@ -243,6 +257,7 @@ object KryotoPlayer : GamePlayer {
             }
             // Wine keeps the game in wineserver, so end the leftover Wine processes too.
             Wine.killStaleWine()
+            X11Server.trace = null
             X11Server.stop()
             running = null
             runningGame = null
