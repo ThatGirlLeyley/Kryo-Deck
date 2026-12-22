@@ -2,6 +2,11 @@
 
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
+## Touch scrolling is easier; tabs change by tap
+- Touch swipe between tabs is now off. A slightly diagonal drag could start a tab change instead of scrolling, so scrolling up and down on the Games and Settings pages was hard.
+- Change tabs with the tabs at the top, or with a controller's D-pad or left stick (same as before). The bottom hint now says this.
+- Each page still keeps its place when you change tabs.
+
 ## The Frost X11 server runs without errors; Play log keeps the Wine lines
 - Build 129 Play log: the X11 server handles every request from Wine without an error or crash record. Wine creates its windows, sets and deletes properties, resizes, creates GCs and pixmaps, and asks about the keyboard and modifiers. No window is mapped yet, and the process exits with code 0.
 - The Play log dropped its middle because Box64 prints a line for every library load and symbol lookup. Play now drops those routine Box64 lines, so the Wine error and fixme lines stay in the log.

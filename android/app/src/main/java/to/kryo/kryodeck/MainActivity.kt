@@ -468,7 +468,11 @@ fun MainScreen(
         Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
         HorizontalPager(
             state = pager,
-            // Keep every tab alive, so a running download and the store page survive a swipe.
+            // Touch swipe between tabs is off: it took over slightly diagonal
+            // drags and made vertical scrolling of the pages harder. Change tabs
+            // with the tabs at the top, or with a controller's D-pad or left stick.
+            userScrollEnabled = false,
+            // Keep every tab alive, so a running download and the store page survive a tab change.
             beyondViewportPageCount = tabs.size - 1,
             modifier = Modifier.fillMaxSize().onFocusChanged { contentFocused = it.hasFocus },
         ) { page ->
@@ -526,7 +530,7 @@ fun MainScreen(
         HorizontalDivider()
         Text(
             if (useController) "D-pad up to the tabs, left/right changes tab  ·  Press A to select"
-            else "Swipe left or right to change tab  ·  Tap the tabs at the top too",
+            else "Tap the tabs at the top to change tab  ·  Drag up or down to scroll",
             Modifier.fillMaxWidth().padding(10.dp),
             fontSize = 13.sp,
             color = MaterialTheme.colorScheme.primary,
