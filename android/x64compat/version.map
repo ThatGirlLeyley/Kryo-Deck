@@ -9,5 +9,7 @@ GLIBC_2.2.5 {
         initstate_r;
         random_r;
         srandom_r;
+        getaddrinfo;
+        freeaddrinfo;
     local: *;
 };

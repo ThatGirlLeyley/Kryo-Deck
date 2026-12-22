@@ -2,6 +2,11 @@
 
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
+## Fix getaddrinfo layout so X11 can connect
+- Build 125 Play log found the cause of `errno=14` (EFAULT, bad address) on `connect`: Android's libc and glibc have `ai_canonname` and `ai_addr` in opposite order in `struct addrinfo`. Box64 hands glibc programs the Android result, so libxcb reads `ai_addr` as the canonname pointer (NULL) and `connect(NULL)` fails with EFAULT. A connect with a stack address works (errno 111, connection refused).
+- `libkryo-glibc-compat.so` (preloaded with `BOX64_LD_PRELOAD`) now also gives `getaddrinfo` and `freeaddrinfo`. They call the real Android functions and copy each result into the glibc layout, and translate the `AI_*` flags and `EAI_*` codes.
+- The temporary X11 probe checks for a NULL address before it prints it. x64 libraries revision 7.
+
 ## Play log shows an X11 probe before Wine
 - Temporary: the X11 server trace now adds `connection accepted` when a client opens the port.
 - Temporary: Play now runs a small x86_64 probe program (`android/x64probe/x11probe.c`) with Box64 before Wine, with the same environment and X11 server. Its output goes in the Play log: the `DISPLAY` value, TCP connects with a stack address and with the address from `getaddrinfo`, a connect to port 6000, a Unix socket connect, the load of `libX11.so.6`, and `XOpenDisplay` with and without `DISPLAY`. Remove it when the X11 display works.

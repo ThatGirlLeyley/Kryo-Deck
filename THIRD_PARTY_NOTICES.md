@@ -72,7 +72,7 @@ libc/libm/ld-linux dependencies.
 - `libbrotlidec.so.1`, `libbrotlicommon.so.1` - `libbrotli1` 1.1.0-2ubuntu0.1, MIT license.
 - `libfontconfig.so.1` - `libfontconfig1` 2.14.1-4ubuntu1, fontconfig license (permissive MIT-style, HPND). Needs `libfreetype.so.6`, `libexpat.so.1`, `libc.so.6`.
 - `libexpat.so.1` - `libexpat1` 2.6.1-2build1, MIT license. Needs `libc.so.6`.
-- `libkryo-glibc-compat.so` - Kryodeck's own code (MIT license), source in `android/x64compat/`. This is not an Ubuntu file: it gives `libfontconfig` the symbols Box64's wrapped Android libc lacks (`dcgettext`, `random_r`, `initstate_r`, `srandom_r`, and the gettext family). Kryodeck preloads it with `BOX64_LD_PRELOAD`.
+- `libkryo-glibc-compat.so` - Kryodeck's own code (MIT license), source in `android/x64compat/`. This is not an Ubuntu file: it gives `libfontconfig` the symbols Box64's wrapped Android libc lacks (`dcgettext`, `random_r`, `initstate_r`, `srandom_r`, and the gettext family), and it converts the `getaddrinfo` result from the Android layout to the glibc layout. Kryodeck preloads it with `BOX64_LD_PRELOAD`.
 
 All Ubuntu files are runtime libraries used unmodified as separate shared
 libraries; no GPL option is used. Zlib and MIT are on the Kryodeck allowed list. The permissive

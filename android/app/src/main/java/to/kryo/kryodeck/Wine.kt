@@ -65,7 +65,7 @@ object Wine {
     private val EMULATED_LIBS = FREETYPE_LIBS + X11_LIBS
 
     // Bump when the x64libs set changes, so the phone removes old files and copies the new set.
-    private const val X64_REV = "6"
+    private const val X64_REV = "7"
     private const val OK_MARK = "KRYODECK GLIBC TEST OK"
 
     /** Runtime folder for the x86_64 Linux layer: filesDir/kryoto/runtime/x64. */

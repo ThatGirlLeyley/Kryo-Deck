@@ -39,9 +39,13 @@ static long raw_connect(int fd, const struct sockaddr *sa, socklen_t len)
 
 static void show_sa(const char *tag, const struct sockaddr *sa, socklen_t len)
 {
-    const unsigned char *p = (const unsigned char *)sa;
     printf("X11PROBE %s sa=%p len=%u bytes=", tag, (const void *)sa, (unsigned)len);
-    for (int i = 0; i < len && i < 8; i++) printf("%02x", p[i]);
+    if (sa) {
+        const unsigned char *p = (const unsigned char *)sa;
+        for (int i = 0; i < len && i < 8; i++) printf("%02x", p[i]);
+    } else {
+        printf("(null)");
+    }
     printf("\n");
     fflush(stdout);
 }
