@@ -2,6 +2,11 @@
 
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
+## Add libfontconfig.so.1 and libexpat.so.1
+- Frost now carries `libfontconfig.so.1` and `libexpat.so.1` from Ubuntu 24.04 (unmodified), so Wine's `win32u.so` no longer shows `Cannot dlopen("libfontconfig.so.1")`. `libfontconfig` uses the shipped FreeType; `libexpat` is its only other dependency.
+- Licenses: fontconfig (permissive, MIT-style HPND) and Expat (MIT). Both are in `THIRD_PARTY_NOTICES.md`.
+- x64 libraries revision 5.
+
 ## Play log keeps the X11 trace; libbz2.so.1 name
 - The Play log now keeps the first 8000 characters and the last 32000 characters. Before, it kept only the last 40000, so the X11 trace at the start was lost when Box64 printed many crash lines (build 120 log).
 - When a game exits, the Play log ends with the last 60 lines of the X11 server trace (`--- X11 server trace (last N lines) ---`).

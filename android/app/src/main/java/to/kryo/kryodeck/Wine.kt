@@ -38,6 +38,9 @@ object Wine {
     private val FREETYPE_LIBS = listOf(
         "libfreetype.so.6", "libpng16.so.16", "libz.so.1", "libbz2.so.1.0",
         "libbz2.so.1", "libbrotlidec.so.1", "libbrotlicommon.so.1",
+        // Fontconfig and Expat: win32u.so asks for libfontconfig.so.1 while
+        // loading fonts. libfontconfig needs libexpat.so.1 and libfreetype.
+        "libfontconfig.so.1", "libexpat.so.1",
     )
     // X11 libraries for Wine's X11 driver (winex11.so loads libX11.so.6 and
     // libXext.so.6; libX11 needs libxcb.so.1, and libxcb needs libXau.so.6 and
@@ -57,7 +60,7 @@ object Wine {
     private val EMULATED_LIBS = FREETYPE_LIBS + X11_LIBS
 
     // Bump when the x64libs set changes, so the phone removes old files and copies the new set.
-    private const val X64_REV = "4"
+    private const val X64_REV = "5"
     private const val OK_MARK = "KRYODECK GLIBC TEST OK"
 
     /** Runtime folder for the x86_64 Linux layer: filesDir/kryoto/runtime/x64. */

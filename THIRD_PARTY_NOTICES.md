@@ -70,11 +70,13 @@ libc/libm/ld-linux dependencies.
 - `libz.so.1` - `zlib1g` 1:1.3.dfsg-3.1ubuntu2.3, Zlib license.
 - `libbz2.so.1.0` and `libbz2.so.1` (same file, second name) - `libbz2-1.0` 1.0.8-5.1ubuntu0.1, bzip2 license (BSD-style, permissive).
 - `libbrotlidec.so.1`, `libbrotlicommon.so.1` - `libbrotli1` 1.1.0-2ubuntu0.1, MIT license.
+- `libfontconfig.so.1` - `libfontconfig1` 2.14.1-4ubuntu1, fontconfig license (permissive MIT-style, HPND). Needs `libfreetype.so.6`, `libexpat.so.1`, `libc.so.6`.
+- `libexpat.so.1` - `libexpat1` 2.6.1-2build1, MIT license. Needs `libc.so.6`.
 
 All are runtime libraries used unmodified as separate shared libraries; no GPL
 option is used. Zlib and MIT are on the Kryodeck allowed list. The permissive
-licenses FTL, libpng and bzip2 are not on the current list (MIT, zlib,
-LGPL-2.1, Apache-2.0); see the changelog to-do.
+licenses FTL, libpng, bzip2 and fontconfig (HPND) are not on the current list
+(MIT, zlib, LGPL-2.1, Apache-2.0); see the changelog to-do.
 
 Tried in build 108 and removed in build 109: `libdbus-1.so.3` and
 `libresolv.so.2`. Wine uses them only on demand (mountmgr, winebth, dnsapi).
