@@ -60,9 +60,21 @@ object X11Server {
     @Volatile
     var trace: ((String) -> Unit)? = null
 
+    // The last few trace lines, so KryotoPlayer can add them at the end of the
+    // Play log when a game exits (the log drops its middle part).
+    private val traceRing = ArrayDeque<String>()
+
     private fun note(line: String) {
-        try { trace?.invoke("X11: $line") } catch (_: Exception) {}
+        val full = "X11: $line"
+        synchronized(lock) {
+            while (traceRing.size >= 60) traceRing.removeFirst()
+            traceRing.add(full)
+        }
+        try { trace?.invoke(full) } catch (_: Exception) {}
     }
+
+    /** The last X11 trace lines (each starts with "X11: "), newest last. */
+    fun traceDump(): List<String> = synchronized(lock) { traceRing.toList() }
 
     private val lock = Any()
     private var server: ServerSocket? = null
@@ -131,6 +143,7 @@ object X11Server {
         } catch (_: Exception) {
             bitmap = null
         }
+        traceRing.clear()
         clients.clear()
         windows.clear()
         pixmaps.clear()

@@ -51,18 +51,21 @@ object KryotoPlayer : GamePlayer {
     var runningGame: String? = null
         private set
 
-    // Temporary: last Play command and the last 40000 characters of output from
-    // Box64/Wine, shown by the "Play log" button on the Games tab.
+    // Temporary: last Play command and the output from Box64/Wine, shown by the
+    // "Play log" button on the Games tab. Keeps the first 8000 characters (the
+    // X11 trace at the start) and the last 32000 characters (the crash).
     @Volatile
     var lastLogText: String = ""
         private set
     private val logLock = Any()
+    private val LOG_HEAD = 8000
+    private val LOG_TAIL = 32000
 
     /** Adds one line to the Play log (also used by the X11 server trace). */
     private fun appendLog(sb: StringBuilder, line: String) {
         synchronized(logLock) {
             sb.append(line).append('\n')
-            if (sb.length > 40000) sb.delete(0, sb.length - 40000)
+            if (sb.length > LOG_HEAD + LOG_TAIL + 2000) sb.delete(LOG_HEAD, sb.length - LOG_TAIL)
             lastLogText = sb.toString()
         }
     }
@@ -203,7 +206,8 @@ object KryotoPlayer : GamePlayer {
             // Box64 details for the same run: show failed symbol lookups (for
             // example libGL, libvulkan) and a backtrace if a native signal happens.
             env["BOX64_DLSYM_ERROR"] = "1"
-            env["BOX64_SHOWBT"] = "1"
+            // No BOX64_SHOWBT here: its EmulatedBT lines repeat for each signal
+            // and push the X11 trace out of the log. SHOWSEGV keeps the fault.
             env["BOX64_SHOWSEGV"] = "1"
             // The same command Test SNOW runs: Box64 runs Wine, Wine runs the exe.
             val cmd = listOf(lib.absolutePath, wine.absolutePath, exe.absolutePath)
@@ -241,9 +245,15 @@ object KryotoPlayer : GamePlayer {
                 if (running === p) {
                     running = null
                     runningGame = null
-                    // The game is gone: close its X11 display too.
+                    // The game is gone: close its X11 display too, then add the
+                    // last X11 trace lines at the end of the Play log.
                     X11Server.trace = null
                     X11Server.stop()
+                    val x11 = X11Server.traceDump()
+                    if (x11.isNotEmpty()) {
+                        appendLog(sb, "--- X11 server trace (last ${x11.size} lines) ---")
+                        for (l in x11) appendLog(sb, l)
+                    }
                 }
             }.start()
             null

@@ -2,6 +2,12 @@
 
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
+## Play log keeps the X11 trace; libbz2.so.1 name
+- The Play log now keeps the first 8000 characters and the last 32000 characters. Before, it kept only the last 40000, so the X11 trace at the start was lost when Box64 printed many crash lines (build 120 log).
+- When a game exits, the Play log ends with the last 60 lines of the X11 server trace (`--- X11 server trace (last N lines) ---`).
+- Box64 no longer prints the repeated `EmulatedBT` lines (`BOX64_SHOWBT` is off); the SIGSEGV details stay.
+- Added `libbz2.so.1` (same file as `libbz2.so.1.0`, bzip2 license) to the x64 libraries, because Box64 asks for `libbz2.so.1`. x64 libraries revision 4.
+
 ## Update download progress bar
 - The update card now shows a progress bar while the update APK downloads. It shows the percent and, when GitHub gives the file size, the downloaded size and total size (for example `45% downloaded (12.1 MB of 27.0 MB)`).
 - If GitHub gives no file size, the bar moves without a percent.

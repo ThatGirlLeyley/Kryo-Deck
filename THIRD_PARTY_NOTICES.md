@@ -68,7 +68,7 @@ libc/libm/ld-linux dependencies.
 - `libfreetype.so.6` - `libfreetype6` 2.13.2+dfsg-1ubuntu0.2, FreeType License (FTL, a permissive BSD-style license) or GPL-2.0-or-later; Kryodeck uses the FTL option. Needs `libpng16.so.16`, `libz.so.1`, `libbz2.so.1.0`, `libbrotlidec.so.1`, `libc.so.6`.
 - `libpng16.so.16` - `libpng16-16t64` 1.6.43-5ubuntu0.7, libpng license (permissive, zlib-like). Needs `libz.so.1`, `libm.so.6`, `libc.so.6`.
 - `libz.so.1` - `zlib1g` 1:1.3.dfsg-3.1ubuntu2.3, Zlib license.
-- `libbz2.so.1.0` - `libbz2-1.0` 1.0.8-5.1ubuntu0.1, bzip2 license (BSD-style, permissive).
+- `libbz2.so.1.0` and `libbz2.so.1` (same file, second name) - `libbz2-1.0` 1.0.8-5.1ubuntu0.1, bzip2 license (BSD-style, permissive).
 - `libbrotlidec.so.1`, `libbrotlicommon.so.1` - `libbrotli1` 1.1.0-2ubuntu0.1, MIT license.
 
 All are runtime libraries used unmodified as separate shared libraries; no GPL
