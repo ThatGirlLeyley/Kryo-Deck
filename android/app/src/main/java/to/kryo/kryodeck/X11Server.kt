@@ -913,15 +913,17 @@ object X11Server {
                 val wid = bb.getInt()
                 val win = windows[wid] ?: run { sendError(c, 3, wid, op); return }
                 val mask = bb.getShort().toInt() and 0xffff
+                bb.getShort() // unused pad before the value list
                 var m = mask and 0x7f
                 var bit = 0
                 while (m != 0) {
                     if ((m and 1) != 0) {
+                        // Every value in the list is 32 bits wide.
                         when (bit) {
-                            0 -> win.x = bb.getShort().toInt()
-                            1 -> win.y = bb.getShort().toInt()
-                            2 -> win.w = bb.getInt().coerceIn(1, 4096)
-                            3 -> win.h = bb.getInt().coerceIn(1, 4096)
+                            0 -> win.x = bb.getInt().toShort().toInt()
+                            1 -> win.y = bb.getInt().toShort().toInt()
+                            2 -> win.w = bb.getInt().let { if (it > 4096) screenW else maxOf(1, it) }
+                            3 -> win.h = bb.getInt().let { if (it > 4096) screenH else maxOf(1, it) }
                             4 -> win.border = bb.getInt()
                             5, 6 -> bb.getInt() // sibling, stack mode
                         }
@@ -1156,9 +1158,8 @@ object X11Server {
 
             45 -> { // OpenFont
                 val fid = bb.getInt()
-                bb.getInt()
                 val len = bb.getShort().toInt() and 0xffff
-                bb.getShort()
+                bb.getShort() // unused pad
                 val bytes = ByteArray(len)
                 bb.get(bytes)
                 fonts[fid] = String(bytes, Charsets.US_ASCII)
@@ -1459,7 +1460,7 @@ object X11Server {
 
             91 -> { // QueryColors
                 bb.getInt() // colormap
-                val n = arg
+                val n = bb.remaining() / 4
                 val fixed = ByteArray(24)
                 val data = ByteBuffer.allocate(n * 8).order(c.order)
                 repeat(n) {
@@ -1562,8 +1563,8 @@ object X11Server {
             118 -> // SetModifierMapping
                 reply(c, 0, ByteArray(24))
 
-            119 -> // GetModifierMapping
-                reply(c, 0, ByteArray(24))
+            119 -> // GetModifierMapping: 8 modifiers, 8 keycodes each
+                reply(c, 8, ByteArray(24), ByteArray(64))
 
             127 -> {} // NoOperation
 

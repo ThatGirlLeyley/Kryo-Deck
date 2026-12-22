@@ -2,6 +2,11 @@
 
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
+## The Frost X11 server handles Wine's resize request
+- Build 128 Play log: the clamped 1280 x 720 window works. Wine (`explorer.exe`) creates more windows, sets and deletes properties, and sends ConfigureWindow (opcode 12). The server read that request wrong: it did not skip the 2 pad bytes before the value list and read x and y as 16-bit values. So a resize became 4096 x 4096 and the server ran out of memory (`OutOfMemoryError`).
+- ConfigureWindow now skips the pad and reads every value as 32 bits, the same as the protocol. Width and height above 4096 use the screen size.
+- OpenFont now reads its name length at the right offset. QueryColors counts the pixels from the request length. GetModifierMapping now returns 8 keycodes for each of the 8 modifiers.
+
 ## The Frost X11 server accepts Wine's first window
 - Build 127 Play log: the request bytes show that Wine itself sends width 65535 and height 65535 in its first real top-level window (CreateWindow, opcode 1, from `explorer.exe`). The header and body layout are correct. The server now uses the screen size for a window that is wider or taller than 4096 pixels, and it limits the size in ConfigureWindow and CreatePixmap in the same way.
 - The X11 trace now logs one short line for every request (`op`, `arg`, `units`). The first 16 requests of each client keep the full header and body bytes.
