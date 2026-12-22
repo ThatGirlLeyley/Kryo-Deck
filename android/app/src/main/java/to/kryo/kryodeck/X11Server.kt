@@ -271,7 +271,7 @@ object X11Server {
                     if (!running) return
                     c.seq = (c.seq + 1) and 0xffff
                     if (c.seq == 1) note("first request: opcode $op")
-                    if (c.seq <= 16) {
+                    if (c.seq <= 8) {
                         note("req ${c.seq}: hdr=${hexOf(rh)} op=$op arg=$arg units=$units body=[${hexOf(body)}]")
                     } else {
                         note("req ${c.seq}: op=$op arg=$arg units=$units")

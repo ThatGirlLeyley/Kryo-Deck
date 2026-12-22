@@ -2,6 +2,11 @@
 
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
+## The Frost X11 server runs without errors; Play log keeps the Wine lines
+- Build 129 Play log: the X11 server handles every request from Wine without an error or crash record. Wine creates its windows, sets and deletes properties, resizes, creates GCs and pixmaps, and asks about the keyboard and modifiers. No window is mapped yet, and the process exits with code 0.
+- The Play log dropped its middle because Box64 prints a line for every library load and symbol lookup. Play now drops those routine Box64 lines, so the Wine error and fixme lines stay in the log.
+- The X11 trace keeps the full request bytes for the first 8 requests of a client (was 16). The compact one-line request trace stays.
+
 ## The Frost X11 server handles Wine's resize request
 - Build 128 Play log: the clamped 1280 x 720 window works. Wine (`explorer.exe`) creates more windows, sets and deletes properties, and sends ConfigureWindow (opcode 12). The server read that request wrong: it did not skip the 2 pad bytes before the value list and read x and y as 16-bit values. So a resize became 4096 x 4096 and the server ran out of memory (`OutOfMemoryError`).
 - ConfigureWindow now skips the pad and reads every value as 32 bits, the same as the protocol. Width and height above 4096 use the screen size.

@@ -61,8 +61,18 @@ object KryotoPlayer : GamePlayer {
     private val LOG_HEAD = 8000
     private val LOG_TAIL = 32000
 
+    /** Routine Box64 loader lines that push the Wine errors out of the Play log. */
+    private fun isRoutineBox64(line: String): Boolean {
+        if (!line.startsWith("[BOX64] ")) return false
+        if (line.startsWith("[BOX64] Trying to load ") ||
+            line.startsWith("[BOX64] Simplified name is ") ||
+            line.startsWith("[BOX64] dlopen: New handle ")) return true
+        return line.contains("|Call to dlopen(") || line.contains("|Call to dlsym(")
+    }
+
     /** Adds one line to the Play log (also used by the X11 server trace). */
     private fun appendLog(sb: StringBuilder, line: String) {
+        if (isRoutineBox64(line)) return
         synchronized(logLock) {
             sb.append(line).append('\n')
             if (sb.length > LOG_HEAD + LOG_TAIL + 2000) sb.delete(LOG_HEAD, sb.length - LOG_TAIL)
