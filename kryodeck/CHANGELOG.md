@@ -2,6 +2,12 @@
 
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
+## libfontconfig loads with a small x86_64 helper library
+- Build 122 Play log: `libfontconfig.so.1` could not load. Box64's wrapped Android libc has no `dcgettext`, `random_r` or `initstate_r`, so Box64 stopped on `Symbol ... not found, cannot apply R_X86_64_JUMP_SLOT`.
+- Frost now ships `libkryo-glibc-compat.so`, Kryodeck's own small x86_64 library (source in `android/x64compat/`). It gives these three symbols and the gettext family (returns the English text) and a simple random generator. `BOX64_LD_PRELOAD` preloads it for Play and Test SNOW.
+- x64 libraries revision 6.
+- Build 122 log note: the X11 server trace (now at the end of the Play log) shows only server start and stop. Wine's `winex11.so` loaded `libX11` and `libXext`, then closed again, and no client connected to 127.0.0.1:6000.
+
 ## Add libfontconfig.so.1 and libexpat.so.1
 - Frost now carries `libfontconfig.so.1` and `libexpat.so.1` from Ubuntu 24.04 (unmodified), so Wine's `win32u.so` no longer shows `Cannot dlopen("libfontconfig.so.1")`. `libfontconfig` uses the shipped FreeType; `libexpat` is its only other dependency.
 - Licenses: fontconfig (permissive, MIT-style HPND) and Expat (MIT). Both are in `THIRD_PARTY_NOTICES.md`.

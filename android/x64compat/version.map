@@ -1,0 +1,13 @@
+GLIBC_2.2.5 {
+    global:
+        dcgettext;
+        dgettext;
+        gettext;
+        dcngettext;
+        dngettext;
+        ngettext;
+        initstate_r;
+        random_r;
+        srandom_r;
+    local: *;
+};

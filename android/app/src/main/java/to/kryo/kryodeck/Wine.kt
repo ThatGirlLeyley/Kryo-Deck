@@ -50,17 +50,22 @@ object Wine {
         "libX11.so.6", "libXext.so.6", "libxcb.so.1", "libXau.so.6",
         "libXdmcp.so.6", "libbsd.so.0", "libmd.so.0",
     )
+    // Kryodeck's own x86_64 helper library (source android/x64compat/). Box64's
+    // wrapped Android libc has no dcgettext, random_r or initstate_r, which
+    // libfontconfig.so.1 needs; BOX64_LD_PRELOAD loads this into every run.
+    private const val COMPAT_LIB = "libkryo-glibc-compat.so"
+    private val COMPAT_LIBS = listOf(COMPAT_LIB)
     private val LIBS = listOf(
         "ld-linux-x86-64.so.2", "libc.so.6", "libm.so.6", "libdl.so.2",
         "libpthread.so.0", "librt.so.1", "libgcc_s.so.1",
-    ) + FREETYPE_LIBS + X11_LIBS
+    ) + FREETYPE_LIBS + X11_LIBS + COMPAT_LIBS
 
     // Box64 has native (Android) wrappers for some of these names, but Android has no
     // such libraries. These names make Box64 use the x86_64 copies in libDir instead.
     private val EMULATED_LIBS = FREETYPE_LIBS + X11_LIBS
 
     // Bump when the x64libs set changes, so the phone removes old files and copies the new set.
-    private const val X64_REV = "5"
+    private const val X64_REV = "6"
     private const val OK_MARK = "KRYODECK GLIBC TEST OK"
 
     /** Runtime folder for the x86_64 Linux layer: filesDir/kryoto/runtime/x64. */
@@ -317,6 +322,8 @@ object Wine {
         // FreeType and X11 with their deps are x86_64 libraries from our x64 lib
         // folder, not Android libraries. Box64 emulates them.
         env["BOX64_EMULATED_LIBS"] = EMULATED_LIBS.joinToString(":")
+        // Our helper symbols for libfontconfig (Box64's Android libc lacks them).
+        env["BOX64_LD_PRELOAD"] = File(libDir(ctx), COMPAT_LIB).absolutePath
         return env
     }
 
