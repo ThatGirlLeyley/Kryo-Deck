@@ -209,6 +209,42 @@ object KryotoPlayer : GamePlayer {
             // No BOX64_SHOWBT here: its EmulatedBT lines repeat for each signal
             // and push the X11 trace out of the log. SHOWSEGV keeps the fault.
             env["BOX64_SHOWSEGV"] = "1"
+            // Temporary X11 probe: show what the X11 client libraries see inside
+            // Box64 (DISPLAY value, loopback TCP, XOpenDisplay), with the same
+            // environment and X11 server that Wine uses below.
+            appendLog(sb, "Display: ${env["DISPLAY"]}")
+            try {
+                val probe = File(Wine.rootDir(ctx), "x11probe.x86_64")
+                ctx.assets.open("x11probe.x86_64").use { input -> probe.outputStream().use { input.copyTo(it) } }
+                probe.setReadable(true, false)
+                probe.setExecutable(true, false)
+                val ppb = ProcessBuilder(lib.absolutePath, probe.absolutePath)
+                    .directory(prefix)
+                    .redirectErrorStream(true)
+                ppb.environment().putAll(env)
+                val pp = ppb.start()
+                val pout = StringBuilder()
+                val pReader = Thread {
+                    try {
+                        pp.inputStream.bufferedReader().use { r ->
+                            while (true) {
+                                val line = r.readLine() ?: break
+                                synchronized(pout) { if (pout.length < 6000) pout.append(line).append('\n') }
+                            }
+                        }
+                    } catch (_: Throwable) {}
+                }
+                pReader.start()
+                val pDone = pp.waitFor(15, java.util.concurrent.TimeUnit.SECONDS)
+                if (!pDone) pp.destroyForcibly()
+                pReader.join(1000)
+                appendLog(sb, "--- X11 probe (exit ${if (pDone) pp.exitValue() else -1}) ---")
+                val pLines = synchronized(pout) { pout.toString().trim() }
+                if (pLines.isEmpty()) appendLog(sb, "(no output from probe)")
+                else for (l in pLines.split('\n')) appendLog(sb, l)
+            } catch (e: Throwable) {
+                appendLog(sb, "X11 probe failed: ${e.message ?: e.javaClass.simpleName}")
+            }
             // The same command Test SNOW runs: Box64 runs Wine, Wine runs the exe.
             val cmd = listOf(lib.absolutePath, wine.absolutePath, exe.absolutePath)
             val pb = ProcessBuilder(cmd)

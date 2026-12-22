@@ -2,6 +2,11 @@
 
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
+## Play log shows an X11 probe before Wine
+- Temporary: Play now runs a small x86_64 probe program (`android/x64probe/x11probe.c`) with Box64 before Wine, with the same environment and X11 server. Its output goes in the Play log: the `DISPLAY` value, a loopback TCP connect to a closed port, the load of `libX11.so.6`, and `XOpenDisplay` with and without `DISPLAY`. Remove it when the X11 display works.
+- Build 123 Play log: the preload helper works. `libfontconfig.so.1` loads (`dlopened=1`) and all `Fc*` symbols are found. Fontconfig only reports `Cannot load default config file` (there is no config file yet).
+- Build 123 Play log: `winex11.so` still closes before any client connects to 127.0.0.1:6000, and the X11 trace has only server start and stop.
+
 ## libfontconfig loads with a small x86_64 helper library
 - Build 122 Play log: `libfontconfig.so.1` could not load. Box64's wrapped Android libc has no `dcgettext`, `random_r` or `initstate_r`, so Box64 stopped on `Symbol ... not found, cannot apply R_X86_64_JUMP_SLOT`.
 - Frost now ships `libkryo-glibc-compat.so`, Kryodeck's own small x86_64 library (source in `android/x64compat/`). It gives these three symbols and the gettext family (returns the English text) and a simple random generator. `BOX64_LD_PRELOAD` preloads it for Play and Test SNOW.
