@@ -2,6 +2,10 @@
 
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
+## X11 requests from Wine reach the Frost server
+- Build 126 Play log: the getaddrinfo fix works. `XOpenDisplay` now returns a display, and Wine's `winex11.so` connects to the Frost X11 server, gets the setup reply and sends requests (first request opcode 98, QueryExtension). The probe connects too.
+- Then the first window request (opcode 1, CreateWindow) fails in the X11 server with `NegativeArraySizeException`: width and height are read as 65535. Temporary: the X11 trace now logs the header and first bytes of the first 14 requests of each client, to find why.
+
 ## Fix getaddrinfo layout so X11 can connect
 - Build 125 Play log found the cause of `errno=14` (EFAULT, bad address) on `connect`: Android's libc and glibc have `ai_canonname` and `ai_addr` in opposite order in `struct addrinfo`. Box64 hands glibc programs the Android result, so libxcb reads `ai_addr` as the canonname pointer (NULL) and `connect(NULL)` fails with EFAULT. A connect with a stack address works (errno 111, connection refused).
 - `libkryo-glibc-compat.so` (preloaded with `BOX64_LD_PRELOAD`) now also gives `getaddrinfo` and `freeaddrinfo`. They call the real Android functions and copy each result into the glibc layout, and translate the `AI_*` flags and `EAI_*` codes.

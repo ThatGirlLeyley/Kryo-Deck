@@ -212,6 +212,19 @@ object X11Server {
 
     // ---- connection and setup ----
 
+    // Temporary: short hex dump for the Play log, to check request layouts.
+    private fun hexOf(b: ByteArray, max: Int = 48): String {
+        val sb = StringBuilder()
+        val n = minOf(b.size, max)
+        for (i in 0 until n) {
+            val v = b[i].toInt() and 0xff
+            sb.append("0123456789abcdef"[v ushr 4]).append("0123456789abcdef"[v and 15])
+            if ((i and 3) == 3) sb.append(' ')
+        }
+        if (b.size > max) sb.append("...(${b.size} bytes)")
+        return sb.toString().trim()
+    }
+
     private fun readFully(inp: InputStream, b: ByteArray) {
         var off = 0
         while (off < b.size) {
@@ -258,6 +271,9 @@ object X11Server {
                     if (!running) return
                     c.seq = (c.seq + 1) and 0xffff
                     if (c.seq == 1) note("first request: opcode $op")
+                    if (c.seq <= 14) {
+                        note("req ${c.seq}: hdr=${hexOf(rh)} op=$op arg=$arg units=$units body=[${hexOf(body)}]")
+                    }
                     try {
                         handle(c, op, arg, ByteBuffer.wrap(body).order(order))
                     } catch (e: Throwable) {
