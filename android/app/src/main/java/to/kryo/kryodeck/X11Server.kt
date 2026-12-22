@@ -271,8 +271,10 @@ object X11Server {
                     if (!running) return
                     c.seq = (c.seq + 1) and 0xffff
                     if (c.seq == 1) note("first request: opcode $op")
-                    if (c.seq <= 14) {
+                    if (c.seq <= 16) {
                         note("req ${c.seq}: hdr=${hexOf(rh)} op=$op arg=$arg units=$units body=[${hexOf(body)}]")
+                    } else {
+                        note("req ${c.seq}: op=$op arg=$arg units=$units")
                     }
                     try {
                         handle(c, op, arg, ByteBuffer.wrap(body).order(order))
@@ -285,6 +287,10 @@ object X11Server {
                     c.out.flush()
                 }
             }
+        } catch (_: java.io.EOFException) {
+            // The client closed the connection: normal.
+        } catch (_: java.net.SocketException) {
+            // The client went away (closed or reset): normal.
         } catch (e: Throwable) {
             // Save it for the Play log instead of losing it on this thread.
             Crash.record("X11 server client", e)
@@ -767,8 +773,12 @@ object X11Server {
                 val parent = bb.getInt()
                 val x = bb.getShort().toInt()
                 val y = bb.getShort().toInt()
-                val w = bb.getShort().toInt() and 0xffff
-                val h = bb.getShort().toInt() and 0xffff
+                var w = bb.getShort().toInt() and 0xffff
+                var h = bb.getShort().toInt() and 0xffff
+                // Wine has sent 65535 x 65535 for its explorer window.
+                // Use the screen size for such a request instead of failing.
+                if (w > 4096) w = screenW
+                if (h > 4096) h = screenH
                 val bw = bb.getShort().toInt() and 0xffff
                 bb.getShort() // window class
                 val visual = bb.getInt()
@@ -910,8 +920,8 @@ object X11Server {
                         when (bit) {
                             0 -> win.x = bb.getShort().toInt()
                             1 -> win.y = bb.getShort().toInt()
-                            2 -> win.w = maxOf(1, bb.getInt())
-                            3 -> win.h = maxOf(1, bb.getInt())
+                            2 -> win.w = bb.getInt().coerceIn(1, 4096)
+                            3 -> win.h = bb.getInt().coerceIn(1, 4096)
                             4 -> win.border = bb.getInt()
                             5, 6 -> bb.getInt() // sibling, stack mode
                         }
@@ -1180,8 +1190,8 @@ object X11Server {
             53 -> { // CreatePixmap
                 val pid = bb.getInt()
                 val drawable = bb.getInt()
-                val w = maxOf(1, bb.getShort().toInt() and 0xffff)
-                val h = maxOf(1, bb.getShort().toInt() and 0xffff)
+                val w = (bb.getShort().toInt() and 0xffff).coerceIn(1, 4096)
+                val h = (bb.getShort().toInt() and 0xffff).coerceIn(1, 4096)
                 if (!windows.containsKey(drawable) && !pixmaps.containsKey(drawable)) {
                     sendError(c, 9, drawable, op)
                     return
