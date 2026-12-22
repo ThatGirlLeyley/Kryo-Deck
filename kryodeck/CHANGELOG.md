@@ -3,7 +3,9 @@
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
 ## Play log shows an X11 probe before Wine
-- Temporary: Play now runs a small x86_64 probe program (`android/x64probe/x11probe.c`) with Box64 before Wine, with the same environment and X11 server. Its output goes in the Play log: the `DISPLAY` value, a loopback TCP connect to a closed port, the load of `libX11.so.6`, and `XOpenDisplay` with and without `DISPLAY`. Remove it when the X11 display works.
+- Temporary: the X11 server trace now adds `connection accepted` when a client opens the port.
+- Temporary: Play now runs a small x86_64 probe program (`android/x64probe/x11probe.c`) with Box64 before Wine, with the same environment and X11 server. Its output goes in the Play log: the `DISPLAY` value, TCP connects with a stack address and with the address from `getaddrinfo`, a connect to port 6000, a Unix socket connect, the load of `libX11.so.6`, and `XOpenDisplay` with and without `DISPLAY`. Remove it when the X11 display works.
+- Build 124 Play log: inside Box64, `getaddrinfo` works and `socket` returns a descriptor, but `connect(127.0.0.1:1)` fails with `errno=14` (EFAULT, bad address) instead of `111` (connection refused). So `XOpenDisplay` fails because `connect` fails under Box64, not because `DISPLAY` is missing.
 - Build 123 Play log: the preload helper works. `libfontconfig.so.1` loads (`dlopened=1`) and all `Fc*` symbols are found. Fontconfig only reports `Cannot load default config file` (there is no config file yet).
 - Build 123 Play log: `winex11.so` still closes before any client connects to 127.0.0.1:6000, and the X11 trace has only server start and stop.
 

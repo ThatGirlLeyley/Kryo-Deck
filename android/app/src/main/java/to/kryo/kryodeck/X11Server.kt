@@ -182,6 +182,7 @@ object X11Server {
                 } catch (_: Exception) {
                     break
                 }
+                note("connection accepted")
                 thread(name = "kryodeck-x11-client", isDaemon = true) { serve(s) }
             }
         }
