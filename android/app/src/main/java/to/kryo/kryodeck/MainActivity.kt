@@ -695,6 +695,55 @@ fun SettingsScreen(
                 )
             }
         }
+        // Temporary display test: Wine's own Notepad needs no graphics driver,
+        // so it checks if a window is shown and drawn in the X11 server.
+        var displayTestOpen by remember { mutableStateOf(false) }
+        var displayTestMsg by remember { mutableStateOf<String?>(null) }
+        var displayTestBusy by remember { mutableStateOf(false) }
+        val displayScope = rememberCoroutineScope()
+        OutlinedButton(
+            enabled = !displayTestBusy,
+            onClick = {
+                displayTestBusy = true
+                displayTestMsg = null
+                displayTestOpen = true
+                displayScope.launch {
+                    val err = KryotoPlayer.startDisplayTest(ctx)
+                    displayTestBusy = false
+                    displayTestMsg = err ?: "Notepad is starting. Its window should draw in the dialog."
+                }
+            },
+        ) { Text(if (displayTestBusy) "Starting Notepad..." else "Test display (open Notepad)") }
+        displayTestMsg?.let {
+            Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (displayTestOpen) {
+            AlertDialog(
+                onDismissRequest = {
+                    KryotoPlayer.stopDisplayTest()
+                    displayTestOpen = false
+                },
+                title = { Text("Frost display (Notepad)") },
+                text = {
+                    Column {
+                        FrostDisplay(Modifier.fillMaxWidth())
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "Notepad is a plain Windows window. It needs no graphics driver. " +
+                                "If its window shows here, the X11 display works. Close stops it.",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        KryotoPlayer.stopDisplayTest()
+                        displayTestOpen = false
+                    }) { Text("Stop") }
+                },
+            )
+        }
         var snowTest by remember { mutableStateOf<String?>(null) }
         var snowTesting by remember { mutableStateOf(false) }
         OutlinedButton(

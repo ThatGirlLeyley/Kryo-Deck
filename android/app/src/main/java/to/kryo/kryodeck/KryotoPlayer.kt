@@ -174,6 +174,7 @@ object KryotoPlayer : GamePlayer {
                 return@withContext "A game is already running in Frost (${runningGame ?: "game"}). Stop it first."
             }
             starting = true
+            if (displayTestRunning) stopDisplayTest()
             if (Build.VERSION.SDK_INT < Wine.MIN_API) {
                 return@withContext "Box64 needs Android 9 (API ${Wine.MIN_API}) or newer; this phone is API ${Build.VERSION.SDK_INT}."
             }
@@ -331,5 +332,96 @@ object KryotoPlayer : GamePlayer {
         } catch (e: Exception) {
             "Could not stop the game: ${e.message ?: e.javaClass.simpleName}"
         }
+    }
+
+    // ---- Temporary display test: Wine's own Notepad, which needs no graphics driver ----
+
+    @Volatile
+    private var displayTest: Process? = null
+
+    @Volatile
+    var displayTestRunning: Boolean = false
+        private set
+    private val displayTestLock = Any()
+
+    /**
+     * Starts the Frost X11 server and Wine's own Notepad in it, to check that a
+     * window is shown and drawn without DXVK or a graphics driver. Returns null
+     * when it started, or a short error message.
+     */
+    suspend fun startDisplayTest(ctx: Context): String? = withContext(Dispatchers.IO) {
+        if (starting || running?.isAlive == true) {
+            return@withContext "A game is already running in Frost (${runningGame ?: "game"}). Stop it first."
+        }
+        if (Build.VERSION.SDK_INT < Wine.MIN_API) {
+            return@withContext "Box64 needs Android 9 (API ${Wine.MIN_API}) or newer; this phone is API ${Build.VERSION.SDK_INT}."
+        }
+        val lib = Box64.libFile(ctx) ?: File(runtimeDir(ctx), "box64")
+        if (!lib.isFile) return@withContext "Box64 is not in this install."
+        stopDisplayTest()
+        Wine.prepareSnow(ctx)?.let { return@withContext it }
+        val wine = File(Wine.wineDir(ctx), "bin/wine")
+        if (!wine.isFile) return@withContext "SNOW (Wine) is missing: ${wine.path}"
+        val notepad = File(Wine.wineDir(ctx), "lib/wine/x86_64-windows/notepad.exe")
+        if (!notepad.isFile) return@withContext "Wine's Notepad is missing: ${notepad.path}"
+        val settings = loadSettings(ctx)
+        val container = ensureContainer(ctx, settings)
+        val prefix = File(container, "prefix")
+        File(prefix, "drive_c/Windows").mkdirs()
+        File(prefix, "dosdevices").mkdirs()
+        File(prefix, "ktmp").mkdirs()
+        Wine.killStaleWine()
+        X11Server.start(1280, 720)?.let { return@withContext "Could not start the Frost X11 display: $it" }
+        val env = HashMap(Wine.snowEnv(ctx, debug = false))
+        env["WINEPREFIX"] = prefix.path
+        env["KRYODECK_DRIVER"] = settings.graphicsDriver
+        // Only the lines that help with a missing picture; Notepad is a small test.
+        env["WINEDEBUG"] = "err+fixme+warn+x11drv+seh+tid"
+        val cmd = listOf(lib.absolutePath, wine.absolutePath, notepad.absolutePath)
+        val p = try {
+            val pb = ProcessBuilder(cmd).directory(prefix).redirectErrorStream(true)
+            pb.environment().putAll(env)
+            pb.start()
+        } catch (e: Throwable) {
+            X11Server.stop()
+            return@withContext "Could not start Notepad: ${e.message ?: e.javaClass.simpleName}"
+        }
+        displayTest = p
+        displayTestRunning = true
+        // Drain the output so Wine cannot block on a full pipe, and stop the
+        // server when Notepad exits on its own.
+        Thread {
+            try {
+                p.inputStream.bufferedReader().use { r -> while (r.readLine() != null) { /* drain */ } }
+            } catch (_: Throwable) {}
+            try { p.waitFor() } catch (_: Throwable) {}
+            synchronized(displayTestLock) {
+                if (displayTest === p) {
+                    displayTest = null
+                    displayTestRunning = false
+                    X11Server.stop()
+                }
+            }
+        }.start()
+        null
+    }
+
+    /** Stops the Notepad display test and its X11 server. */
+    fun stopDisplayTest() {
+        val p = synchronized(displayTestLock) {
+            val old = displayTest
+            displayTest = null
+            displayTestRunning = false
+            old
+        }
+        try {
+            p?.destroy()
+            if (p != null) {
+                Thread.sleep(300)
+                if (p.isAlive) p.destroyForcibly()
+            }
+        } catch (_: Throwable) {}
+        Wine.killStaleWine()
+        X11Server.stop()
     }
 }

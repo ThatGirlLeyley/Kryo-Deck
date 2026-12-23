@@ -47,7 +47,11 @@ fun FrostDisplay(modifier: Modifier = Modifier) {
             modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Color.Black),
             contentAlignment = Alignment.Center,
         ) {
-            Text("The Frost display is not running. Tap Play first.", color = Color(0xFF8C8C8C))
+            Text(
+                if (X11Server.running) "The display is running, but no window has drawn yet."
+                else "The Frost display is not running. Tap Play first.",
+                color = Color(0xFF8C8C8C),
+            )
         }
     }
 }

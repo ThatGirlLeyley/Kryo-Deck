@@ -2,6 +2,12 @@
 
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
+## Test the Frost display with Wine's Notepad
+- Settings > Frost has a new **Test display (open Notepad)** button. It starts the Frost X11 display and opens Wine's own Notepad, a plain Windows window that needs no graphics driver.
+- The dialog shows the display picture. If Notepad appears there, window showing and drawing work end to end. Close stops Notepad and the display.
+- The Display view now says when the display is running but no window has drawn yet.
+- Why: the 9 Kings log shows the X11 server handles every request with no errors, but Wine never shows a window and fails to load Vulkan, EGL and OpenGL. This test checks the X11 path without 9 Kings or the graphics stack.
+
 ## Touch scrolling is easier; tabs change by tap
 - Touch swipe between tabs is now off. A slightly diagonal drag could start a tab change instead of scrolling, so scrolling up and down on the Games and Settings pages was hard.
 - Change tabs with the tabs at the top, or with a controller's D-pad or left stick (same as before). The bottom hint now says this.
