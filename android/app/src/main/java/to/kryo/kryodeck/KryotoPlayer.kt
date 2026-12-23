@@ -407,18 +407,19 @@ object KryotoPlayer : GamePlayer {
         displayTestRunning = true
         synchronized(displayTestLogLock) { displayTestLog.setLength(0) }
         testLog("Command: ${cmd.joinToString(" ")}")
-        val status = arrayOf(
-            "Notepad: starting...",
-            0,      // X11 client connections
-            0,      // CreateWindow requests
-            0,      // MapWindow requests
-            0,      // PutImage requests
-            "",     // last short line (Wine output or X11 event)
-        )
+        class Status {
+            var state: String = "Notepad: starting..."
+            var clients: Int = 0      // X11 client connections
+            var creates: Int = 0      // CreateWindow requests
+            var maps: Int = 0         // MapWindow requests
+            var puts: Int = 0         // PutImage requests
+            var last: String = ""     // last short line (Wine output or X11 event)
+        }
+        val status = Status()
         fun publish() {
-            displayTestStatus = status[0] + "\n" +
-                "X11: ${status[1]} client(s), window create ${status[2]}, MapWindow ${status[3]}, PutImage ${status[4]}" +
-                (if ((status[5] as String).isNotEmpty()) "\nLast: ${status[5]}" else "")
+            displayTestStatus = status.state + "\n" +
+                "X11: ${status.clients} client(s), window create ${status.creates}, MapWindow ${status.maps}, PutImage ${status.puts}" +
+                (if (status.last.isNotEmpty()) "\nLast: ${status.last}" else "")
         }
         // X11 trace: remember the lines and count the requests that show a window.
         // The first 8 requests come as a full hex dump ("hdr=... op=..."), the
@@ -426,17 +427,17 @@ object KryotoPlayer : GamePlayer {
         X11Server.trace = { line ->
             testLog(line)
             when {
-                line.contains("client connected") -> status[1] = (status[1] as Int) + 1
-                line.contains(" op=1 ") -> status[2] = (status[2] as Int) + 1
+                line.contains("client connected") -> status.clients++
+                line.contains(" op=1 ") -> status.creates++
                 line.contains(" op=8 ") -> {
-                    status[3] = (status[3] as Int) + 1
-                    status[5] = line
+                    status.maps++
+                    status.last = line
                 }
                 line.contains(" op=72 ") -> {
-                    status[4] = (status[4] as Int) + 1
-                    status[5] = line
+                    status.puts++
+                    status.last = line
                 }
-                line.startsWith("X11: client") -> status[5] = line
+                line.startsWith("X11: client") -> status.last = line
             }
             publish()
         }
@@ -451,7 +452,7 @@ object KryotoPlayer : GamePlayer {
                         testLog(line)
                         val t = line.trim()
                         if (t.isNotEmpty() && !t.startsWith("[BOX64]") && !t.startsWith("sh: lscpu")) {
-                            status[5] = t.take(160)
+                            status.last = t.take(160)
                             publish()
                         }
                     }
@@ -460,7 +461,7 @@ object KryotoPlayer : GamePlayer {
             try {
                 val code = p.waitFor()
                 testLog("[Notepad exited with code $code]")
-                status[0] = "Notepad: exited with code $code"
+                status.state = "Notepad: exited with code $code"
                 publish()
             } catch (_: Throwable) {}
             synchronized(displayTestLock) {
