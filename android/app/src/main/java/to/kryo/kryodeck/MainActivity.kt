@@ -1,5 +1,7 @@
 package to.kryo.kryodeck
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
@@ -718,6 +720,13 @@ fun SettingsScreen(
             Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (displayTestOpen) {
+            var dtStatus by remember { mutableStateOf(KryotoPlayer.displayTestStatus) }
+            LaunchedEffect(displayTestOpen) {
+                while (displayTestOpen) {
+                    dtStatus = KryotoPlayer.displayTestStatus
+                    delay(500)
+                }
+            }
             AlertDialog(
                 onDismissRequest = {
                     KryotoPlayer.stopDisplayTest()
@@ -728,9 +737,18 @@ fun SettingsScreen(
                     Column {
                         FrostDisplay(Modifier.fillMaxWidth())
                         Spacer(Modifier.height(6.dp))
+                        if (dtStatus.isNotEmpty()) {
+                            Text(
+                                dtStatus,
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Spacer(Modifier.height(6.dp))
+                        }
                         Text(
                             "Notepad is a plain Windows window. It needs no graphics driver. " +
-                                "If its window shows here, the X11 display works. Close stops it.",
+                                "The first start can take a while. Close stops it.",
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -741,6 +759,14 @@ fun SettingsScreen(
                         KryotoPlayer.stopDisplayTest()
                         displayTestOpen = false
                     }) { Text("Stop") }
+                },
+                dismissButton = {
+                    TextButton(onClick = {
+                        try {
+                            val cb = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cb.setPrimaryClip(ClipData.newPlainText("Kryodeck display test log", KryotoPlayer.displayTestLogText()))
+                        } catch (_: Exception) {}
+                    }) { Text("Copy log") }
                 },
             )
         }

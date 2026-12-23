@@ -2,6 +2,11 @@
 
 Newest first. This file also appears at the bottom of each beta release on GitHub.
 
+## The Notepad display test shows where it stops
+- The **Test display (open Notepad)** dialog now shows a live status line: if Notepad is starting, running or exited with a code, and how many X11 clients, window creates, MapWindow and PutImage requests the server saw.
+- It also shows the last Wine output line or X11 event, and has a **Copy log** button for the full test log.
+- The first phone test showed a black picture: the X11 server was running, but no window had drawn yet. This status shows if Wine is still starting, stopped, or drew a window that the server did not show.
+
 ## Test the Frost display with Wine's Notepad
 - Settings > Frost has a new **Test display (open Notepad)** button. It starts the Frost X11 display and opens Wine's own Notepad, a plain Windows window that needs no graphics driver.
 - The dialog shows the display picture. If Notepad appears there, window showing and drawing work end to end. Close stops Notepad and the display.
